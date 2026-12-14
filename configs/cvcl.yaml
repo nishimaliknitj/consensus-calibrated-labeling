@@ -1,0 +1,7 @@
+# Cross-view consistency learning (paper, Sec. III-E)
+transforms: D4                 # V1: 7 non-identity geometric views; V2: + photometric views
+confidence_mask_tau: 0.5
+dfl_bins: 16
+loss: symmetric KL (Bernoulli for classes, categorical for box-side distributions), stop-gradient on the target view
+lambda0: 1.0
+rampup_epochs: 5               # lambda(e) = lambda0 * exp(-5 (1 - min(e/E_r, 1))^2)

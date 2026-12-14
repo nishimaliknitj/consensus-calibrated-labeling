@@ -1,0 +1,828 @@
+\documentclass[journal]{IEEEtran}
+% ---------------------------------------------------------------------------
+% TGRS draft v40: references in order of first citation; figures/tables first cited in float order; NWPU ref authors (Cheng, Han, Zhou, Guo). v39: reference check (Crossref/arXiv/NeurIPS): year added (Cheng 2016 TGRS), Xplore pages (focal, FCOS, noisy student, humble, cut-paste), SM2-LF no.12, published versions (Zhang GRSL 2024, Simon CVPRW 2020), comma fix. v38: consistency audit of abstract/conclusion: '4-7 times' (5.1/1.2..8.1/1.2), mAP50-95 level at 20%/above at 30%; header without Vol/No. v37: hardware/software verified from logs/*_status.txt (8.4.189, 2.14.1+cu130) and torch (H200 MIG 3g.71gb, CUDA 13.0). v36: authors (Madaan, Dhir, Sharma); 'without receiving manual target-image annotations'; 88,220 wording with donor objects; label-quality audit subset. v35: title option 3 (Consensus-Calibrated Automatic Object Labeling for Unlabeled Augmented Remote Sensing Imagery). v34: labeled ratio over positive training images, all 150 negatives retained. v33: NWPU 150 negatives -> labeled train as background (prepare_nwpu.py). v32: review fixes: Table II half-B dual role (xView) marked; size bins s<16 etc.; 'test-disjoint evaluation with hidden target annotations'; label-free calibration wording; detector-ceiling wording softened. v31: augmentation benefit cited (Dwibedi 2017, Ghiasi 2021, Shorten 2019) instead of claimed; xView consensus P/R 68.1/68.0 and degradation P/R (label_quality.txt); fixed 'labeled images are never used to train the teachers'. v30: review fixes: DTAB ref completed (PR 176, 113176); size-bin definition s=sqrt(wh) and AP ignore rule (from size_ap_v2.py) in Evaluation; xView half-B dual role stated; received-date placeholder removed. v29: literature check on scale findings: small-object refs (Yang&Qiu 2024 Information 15(4):230; Yuan et al. ESWA 307, 131061, 2026), causal wording softened (detector ceiling, label noise/granularity as hypotheses). v28: bootstrap intervals in Table tab:size (size_boot_v1, 28 Nov); Discussion uses them. v27: Table XI measurement protocol stated (test annotations; xView 640-px tiles at native resolution, stride 640, no resizing - make_clean_dataset.py grid; NWPU zero-padded to square and resized to 640 keeping aspect - prepare_nwpu.py). v26: object-size analysis (object_size_stats_v1) and size-stratified AP50 (size_ap_v2, 28 Nov): Table tab:size, Discussion scale paragraph; intervals pending (size_boot_v1). v25: student pools stated exactly (half-A copy-paste never in training: checked on the pod 28 Nov); xView label-free seed 2 (resumed, same best epoch 39); supervision wording made precise (teachers use labeled images; target-image labels never used; three calibration modes). v24: Efficient Teacher results + ET-sup (detector effect) and why not YOLO11 (anchor-based SSOD loss, official code 64165e2); xView CVCL seed 2 and label-free students s0/s1 (s2 resumed after kill, TBD); AEGIS-core row (metaheuristic_compare_aegis_v1); SM2-LF (own prior work), MTDSEFN, DTAB cited. v23: S_auto label mode stated, 'remote sensing images' in abstract, borderline CI wording. v22: students on label-free default labels (labelfree_queue_v1, 26 Nov). v21: CVCL geo+photo (V2) at 10% and 30% (holiday_queue_extra_v2, 26 Nov). v20: measured GPU time/epochs of matched control vs V1 (results.csv). v19: 'leakage-free evaluation' wording. v18: external SSOD comparison limited to Efficient Teacher (author decision). v17: tie-aware Spearman/permutation p (pso_spearman_v2 on the pod). v16: pasted-object breakdown (aug_pasted_recall_v1 on the pod). v15: matched-control stopping epochs (verified args.yaml/results.csv). v14: refs Dual Teacher and RemoteDPL completed and verified. v13: copy-paste described as annotation-assisted controlled augmentation; D4-control runs explained in Table VII. v12: third-review fixes (Table II split footnote, operating-mode terminology, pasted-object recall definition, D4 mean rounding). v11: title chosen by the author. v10: second-review text fixes (copy-paste/half-A provenance, matched-control budget, SSL teachers, conclusion wording); label-free student rows pending. v9: reviewer text fixes (calibration terminology, PSO role, abstract claim, copy-paste provenance, aerial subset). v8: teacher/view ablation added to Table VI. v7 (holiday results: CVCL at 10/30%, matched control, xView seed 2, NWPU half-B label quality).
+% (v6 header follows) Red \tbd{} marks = values still to be measured or checked
+% against the code on the pod. (v6: method checked against pso_label_config.py and cvcl_train_v2.py.)
+% against the implementation before submission.
+% ---------------------------------------------------------------------------
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{makecell}
+\usepackage{pifont}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figs/}}
+
+\newcommand{\tbd}[1]{\textcolor{red}{#1}}
+\newcommand{\m}[1]{\textsf{#1}}
+\newcommand{\ci}[2]{\,[#1,\,#2]}
+\newcommand{\cmark}{\ding{51}}
+\newcommand{\R}{\mathbb{R}}
+\DeclareMathOperator*{\argmax}{arg\,max}
+\newcommand{\sg}{\operatorname{sg}}
+\newcommand{\KL}{\operatorname{KL}}
+
+\begin{document}
+
+\title{Consensus-Calibrated Automatic Object Labeling for Unlabeled Augmented Remote Sensing Imagery}
+
+\author{Nishi~Madaan,
+        Renu~Dhir,
+        and~Nonita~Sharma%
+\thanks{\textit{(Corresponding author: Nishi Madaan.)}}%
+\thanks{Nishi Madaan and Renu Dhir are with the Department of Computer Science and Engineering, Dr. B. R. Ambedkar National Institute of Technology Jalandhar, Jalandhar 144011, Punjab, India (e-mail: nishi.cs.20@nitj.ac.in).}%
+\thanks{Nonita Sharma is with the Department of Information Technology, Indira Gandhi Delhi Technical University for Women, Delhi 110006, India.}}
+
+\markboth{IEEE Transactions on Geoscience and Remote Sensing}%
+{Madaan \MakeLowercase{\textit{et al.}}: Consensus-Calibrated Automatic Object Labeling}
+
+\maketitle
+
+\begin{abstract}
+Pseudo-labels from detectors trained on few labels are noisy, especially for rare classes, and most semi-supervised object detection (SSOD) methods keep them internal. This article instead produces an explicit, reusable label set for unlabeled and augmented remote sensing images. Our framework has three parts. Three teachers trained on the labeled images predict on four test-time views, and a consensus labeler fuses these predictions without receiving manual target-image annotations; its rule is used uncalibrated or calibrated by particle swarm optimization (PSO) with a label-free or a small labeled fitness; and cross-view consistency learning (CVCL) enforces equivariant dense predictions under the eight symmetries of the square. We evaluate on xView and NWPU VHR-10 with three seeds and paired bootstrap intervals. On NWPU VHR-10, multi-teacher consensus improves label F1 over a single teacher by 4.1 and 3.6 points at 10\% and 20\% labeled images, and six optimizers calibrate it equally well. Uncalibrated labels match calibrated ones at 30\% but cost 4.5 mAP50 points at 10\%, mainly on tail classes, and the label-free fitness is not yet reliable. CVCL raises mAP50 by 2.3--4.5 points at the three ratios and beats a compute-matched control. At 20\% labeled, our students exceed Efficient Teacher by 7.2--10.2 mAP50 points; over their own supervised detectors they gain 5.1--8.1 points, against 1.2 for Efficient Teacher. On xView (60 fine-grained classes, median object size 19 pixels), the labels reach 68.0\% F1 and match manual labels in two of three seeds, but CVCL does not help.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Auto-labeling, consistency regularization, object detection, particle swarm optimization (PSO), pseudo-labeling, remote sensing, semi-supervised learning.
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+\IEEEPARstart{O}{bject} detection in optical remote sensing images supports applications from urban monitoring to disaster response~\cite{cheng2016survey,li2020dior}. Modern detectors~\cite{ren2017faster,lin2017focal,tian2019fcos,redmon2016yolo} reach high accuracy only with large amounts of box-level annotation. Labeling satellite scenes is expensive because the objects are small and dense, many classes are visually similar, and class frequencies are long-tailed~\cite{lam2018xview,xia2018dota}.
+
+Semi-supervised object detection (SSOD) reduces this cost by learning from a small labeled set and many unlabeled images. Most current methods follow a teacher--student scheme: the teacher predicts pseudo-labels on weakly augmented unlabeled images, and the student learns them on strongly augmented copies~\cite{sohn2020stac,liu2021unbiased,xu2021softteacher,zhou2022dense,wang2023consistent}. Remote sensing variants add orientation-aware, density-aware or error-mitigation components~\cite{hua2023sood,ma2025remotedpl,zhao2025cdpl,lu2025emt,fang2024dual}.
+
+In these methods the pseudo-labels exist only during training. They are rarely evaluated against ground truth and are never released as data. Many remote sensing workflows, however, need the labels themselves: a dataset curator who expands a training set with augmented or newly acquired scenes needs an annotation file that can be checked, corrected and reused with any detector.
+
+Explicit automatic labeling faces three problems. First, a single teacher at a fixed confidence threshold misses rare objects and produces many false boxes. Second, the rules that turn detections into labels are usually set by hand. Third, a student trained on noisy hard labels can copy their errors. We address each problem with one component (Fig.~\ref{fig:concept}). A multi-teacher, multi-view consensus decides which boxes are kept; agreement between models and views is the supervisory signal, and no manual label of the image enters this decision. A metaheuristic, particle swarm optimization (PSO)~\cite{kennedy1995pso}, calibrates the parameters of the consensus rule, either with a label-free agreement fitness or with a small labeled calibration set; we report both and compare them with the uncalibrated default rule, which uses no manual label at all. Finally, cross-view consistency learning (CVCL) gives the student a label-free training signal: its dense predictions on an image and on a transformed copy must agree.
+CVCL extends consistency-based SSOD~\cite{jeong2019csd} in two ways. It uses all eight symmetries of the square, and it constrains the distributional box outputs of modern anchor-free detectors~\cite{li2020gfl}, not only class scores.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=2.5mm and 3mm,
+ b/.style={draw, rounded corners=1.5pt, align=center, minimum height=6mm, inner sep=2pt, fill=white},
+ s/.style={b, fill=blue!7, draw=blue!50!black}, o/.style={b, fill=orange!10, draw=orange!70!black},
+ a/.style={-{Stealth[length=1.6mm]}, semithick}]
+\node[b, text width=13mm] (l1) {Labeled +\\unlabeled};
+\node[b, right=of l1, text width=17mm] (ts) {Teacher $\rightleftarrows$ student\\(EMA)};
+\node[b, right=of ts, text width=12mm] (d1) {Detector};
+\draw[a] (l1)--(ts); \draw[a] (ts)--(d1);
+\node[font=\scriptsize\itshape, below=0.5mm of ts, text width=40mm, align=center] (n1) {pseudo-labels exist only inside training};
+\node[left=1mm of l1, font=\scriptsize\bfseries] {(a)};
+\node[b, below=9mm of l1, text width=13mm] (l2) {Labeled\\(small)};
+\node[b, right=of l2, text width=11mm] (t2) {3 teachers\\$\times$ 4 views};
+\node[s, right=of t2, text width=12mm] (c2) {Consensus\\$f_\theta$};
+\node[o, below=2mm of c2, text width=12mm] (p2) {PSO $\to\theta^\star$};
+\node[s, right=of c2, text width=12mm] (y2) {Explicit\\labels $\hat{\mathcal{Y}}$};
+\node[s, below=2mm of y2, text width=12mm] (st) {Student\\+ CVCL};
+\draw[a] (l2)--(t2); \draw[a] (t2)--(c2); \draw[a] (p2)--(c2); \draw[a] (c2)--(y2); \draw[a] (y2)--(st);
+\node[font=\scriptsize\itshape, below=0.5mm of p2, xshift=4mm, text width=46mm, align=center] {labels are evaluated, released and reused};
+\node[left=1mm of l2, font=\scriptsize\bfseries] {(b)};
+\end{tikzpicture}
+\caption{(a) Teacher--student SSOD, where pseudo-labels exist only inside training. (b) The proposed framework: an explicit label set is produced by multi-teacher, multi-view consensus calibrated by PSO, evaluated against hidden manual labels, and used to train a student with cross-view consistency learning (CVCL). Blue: self-supervised signal; orange: metaheuristic.}
+\label{fig:concept}
+\end{figure}
+
+The main contributions of this article are as follows.
+\begin{enumerate}
+\item We formulate automatic labeling of unlabeled and augmented remote sensing images that were not used to train the teachers as a calibrated consensus pseudo-labeling problem over teachers and views, and calibrate it with PSO under a fixed evaluation budget. We compare PSO with a genetic algorithm (GA), differential evolution (DE), CMA-ES, random search and the quantum-behaved search of our earlier AEGIS optimizer~\cite{madaan2026sm2lf}, and show that most of the label gain comes from the multi-teacher consensus itself, so that on NWPU VHR-10 a label-free default rule is within 0.3 points of the calibrated one in label F1; we show that calibration still matters for the detector when labels are scarce.
+\item We derive CVCL for anchor-free detectors with distribution focal loss. For the dihedral group D4 we give closed-form maps for grid cells and box sides, verify them on trained models, and show with a compute-matched ablation that the gain comes from the consistency loss rather than from the extra views.
+\item We report a two-dataset study with test-disjoint evaluation and hidden target annotations: xView split at source-image level, and NWPU VHR-10 with hidden labels. We evaluate both the labels (precision, recall, F1) and the detectors trained on them, with three seeds and paired bootstrap intervals. On NWPU VHR-10, CVCL improves the student at all three labeled ratios and brings mAP50-95 level with training on manual labels at 20\% and above it at 30\%. We compare with Efficient Teacher on the same splits and seeds, separate the detector effect with its supervised stage, and report where the method does not help (xView).
+\end{enumerate}
+
+
+%=====================================================================
+\section{Related Work}\label{sec:related}
+%=====================================================================
+\subsection{Semi-Supervised Object Detection}
+Pseudo-labeling~\cite{lee2013pseudo} and consistency regularization~\cite{laine2017temporal,tarvainen2017mean,berthelot2019mixmatch,sohn2020fixmatch} are the two pillars of semi-supervised learning. Self-training with noisy students~\cite{xie2020noisy} and data distillation~\cite{radosavovic2018data}, which ensembles predictions over transformed inputs, showed that unlabeled data can improve strong models.
+
+For detection, CSD~\cite{jeong2019csd} enforced consistency between an image and its horizontal flip, and STAC~\cite{sohn2020stac} trained on offline pseudo-labels with strong augmentation. End-to-end teacher--student methods followed, including Humble Teacher~\cite{tang2021humble}, Unbiased Teacher~\cite{liu2021unbiased}, and Soft Teacher~\cite{xu2021softteacher}, which weights unlabeled boxes by teacher scores and selects regression targets by box jittering. Later work refined pseudo-label assignment~\cite{chen2022label,li2022pseco}, used dense targets~\cite{zhou2022dense} and anchor-free students~\cite{liu2022unbiasedv2}, stabilized thresholds and assignment~\cite{wang2023consistent}, and extended SSOD to detection transformers~\cite{zhang2023semidetr,carion2020detr}. Efficient Teacher~\cite{xu2023efficient} adapted SSOD to one-stage YOLO detectors. These methods are usually evaluated on COCO~\cite{lin2014coco} and PASCAL VOC~\cite{everingham2010voc}.
+
+\subsection{SSOD in Remote Sensing}
+Remote sensing images differ from natural images in scale variation, object density, arbitrary orientation and class imbalance~\cite{cheng2016survey,ding2022dota}. For oriented objects, SOOD~\cite{hua2023sood} adds orientation-aware weighting and global layout consistency, and Dual Teacher~\cite{fang2024dual} improves pseudo-label reliability with two teachers. Several teachers are also combined in MTDSEFN~\cite{zhang2024mtdsefn}, which fuses the pseudo-labels of differently augmented views by Dempster--Shafer evidence for SAR ship detection, and in DTAB~\cite{xiong2026dtab}, which clusters and confidence-weights the predictions of two teachers; both fuse online during training, whereas our consensus is computed once and released as data. RemoteDPL~\cite{ma2025remotedpl} combines dense pseudo-labels with multiscale fusion and density estimation, and is evaluated on DOTA and NWPU VHR-10; CDPL~\cite{zhao2025cdpl} selects feature-aligned dense pseudo-labels. EMT~\cite{lu2025emt} suppresses error accumulation, SSOD-AT~\cite{zhang2024ssodat} adds active learning, and SSOD-QCTR~\cite{ma2024qctr} adapts query consistency to transformers. Most of these studies use two or three datasets and report mAP at IoU 0.5 from a single run. Our study adds label-level evaluation, seeds and paired confidence intervals.
+
+\subsection{Auto-Labeling, Label Fusion, and Calibration}
+Auto-labeling generates pseudo ground-truth labels for an unlabeled dataset in the same format as manual labels, so that they can replace manual labels in standard training~\cite{griffin2025autolabel}. Data distillation~\cite{radosavovic2018data} ensembles the predictions of one model over transformed inputs to label unlabeled images. Simon \emph{et al.}~\cite{simon2019autoannot} filter ensemble annotations with a second model that predicts annotation quality from the degree of consensus, and ALPS~\cite{zhang2024alps} auto-labels remote sensing images for segmentation with a foundation model. Our labeler differs from these works in four respects: it combines teachers trained with different imbalance treatments rather than one model, it applies separate thresholds to head and tail classes, it calibrates the consensus rule with a metaheuristic, and it measures label quality directly against hidden manual labels. Ensembling reduces the variance of predictions~\cite{lakshminarayanan2017ensembles}. Weighted boxes fusion~\cite{solovyev2021wbf} merges overlapping detections from several models, and test-time transforms provide additional views~\cite{radosavovic2018data}. The fusion parameters are usually set by hand. Metaheuristics such as PSO~\cite{kennedy1995pso,shi1998modified}, GA~\cite{holland1975adaptation}, DE~\cite{storn1997de} and CMA-ES~\cite{hansen2016cma} are standard black-box optimizers for such low-dimensional, non-differentiable objectives. Random search~\cite{bergstra2012random} is a strong baseline for them. We use PSO to calibrate the fusion rule and test it against these alternatives. In our earlier SM$^2$-LF framework~\cite{madaan2026sm2lf}, pseudo-label selection for oriented detection is posed as a per-image combinatorial problem over candidate boxes and solved inside the training loop by AEGIS, a quantum-behaved evolutionary optimizer with chaotic mutation and SAM-based fitness terms. The present work addresses a different problem: one offline, dataset-level calibration of seven continuous fusion parameters that yields a reusable label set for augmented images. We therefore test whether the stronger exploration of AEGIS pays off in this low-dimensional setting (Section~\ref{sec:optim}).
+
+\subsection{Equivariance and Consistency}
+Group-equivariant networks build symmetry into the architecture~\cite{cohen2016group}. Rotation-invariant CNNs have improved object detection in very-high-resolution images~\cite{cheng2016rotation}. Consistency training instead encourages symmetry through the loss: CSD~\cite{jeong2019csd} uses one flip and class scores, and SOOD~\cite{hua2023sood} uses orientation consistency for rotated boxes. CVCL uses all of D4 and constrains both the class probabilities and the distributional box outputs. For square inputs the mapping is exact, so no matching step is needed.
+
+%=====================================================================
+\section{Proposed Method}\label{sec:method}
+%=====================================================================
+Fig.~\ref{fig:framework} shows the overall framework.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=4mm and 5mm,
+ b/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, inner sep=3pt, fill=white, text width=25mm},
+ s/.style={b, fill=blue!7, draw=blue!50!black}, o/.style={b, fill=orange!10, draw=orange!70!black},
+ a/.style={-{Stealth[length=2mm]}, thick}]
+\node[b] (dl) {Labeled set $\mathcal{D}_L$\\(10--30\% of train)};
+\node[b, right=of dl] (te) {\textbf{Teachers} $f^{(1:3)}$\\plain / copy-paste / RFS};
+\node[s, right=of te] (vw) {\textbf{Views} $\mathcal{V}$\\$\{640,960\}\times\{\text{id},\text{flip}\}$};
+\node[s, right=of vw] (cf) {\textbf{Consensus} $f_\theta$\\WBF, head/tail thresholds (\ref{eq:fuse})--(\ref{eq:keep})};
+\node[b, right=of cf] (yl) {\textbf{Labels} $\hat{\mathcal{Y}}_U$\\on $\mathcal{D}_U\cup\mathcal{D}_U^{A}$};
+\node[b, above=of vw] (du) {Unlabeled $\mathcal{D}_U$ and\\augmented $\mathcal{D}_U^{A}$};
+\node[o, below=of cf] (ps) {\textbf{PSO} (\ref{eq:pso})\\$\theta^\star=\argmax J(\theta)$};
+\node[b, below=of ps] (cal) {$J_{GT}$: 32 calib.\ images\\or $J_{LF}$: label-free (\ref{eq:jlf})};
+\node[s, below=of yl] (st) {\textbf{Student} $f_\phi$ on $\mathcal{D}_L\cup\hat{\mathcal{D}}_U$\\$\mathcal{L}_{det}+\lambda(e)\mathcal{L}_{CV}$ (\ref{eq:total})};
+\node[s, below=of st] (cv) {\textbf{CVCL}: $x$ vs.\ $T(x)$, $T\in D_4$\\exact maps (\ref{eq:pi}), (\ref{eq:sigma})};
+\draw[a] (dl)--(te); \draw[a] (te)--(vw); \draw[a] (vw)--(cf); \draw[a] (cf)--(yl);
+\draw[a] (du)--(vw); \draw[a] (ps)--node[right]{$\theta^\star$}(cf); \draw[a] (cal)--(ps);
+\draw[a] (yl)--(st); \draw[a] (cv)--(st);
+\end{tikzpicture}
+\caption{Overview of the proposed framework. Three teachers trained on the labeled set predict on four views of every unlabeled (or augmented) image. The consensus rule $f_\theta$, calibrated by PSO, turns the candidates into an explicit label set. The student is trained on manual plus automatic labels with the cross-view consistency loss. Blue blocks carry the self-supervised signal; the orange block is the metaheuristic.}
+\label{fig:framework}
+\end{figure*}
+
+\subsection{Problem Formulation}
+Let $\mathcal{D}_L=\{(x_i,\mathcal{Y}_i)\}_{i=1}^{N_L}$ be a small labeled set and $\mathcal{D}_U=\{x_j\}_{j=1}^{N_U}$ an unlabeled set. Each label $y=(\mathbf{b},c)$ consists of a box $\mathbf{b}\in\R^4$ and a class $c\in\mathcal{C}$.
+
+From $\mathcal{D}_U$ we construct an unlabeled augmented set
+\begin{equation}
+\mathcal{D}_U^{A}=\{a(x)\mid x\in\mathcal{D}_U,\ a\in\mathcal{A}\},
+\end{equation}
+where $\mathcal{A}$ contains eleven variants of every image. Augmentation, and copy-paste in particular, is known to improve detectors~\cite{dwibedi2017cut,ghiasi2021copypaste,shorten2019survey}; here it serves to build an augmented dataset that is labeled automatically and whose label quality is measured per augmentation type. The variants are: the original, a vertical flip, a $90^\circ$ rotation, a $1.25\times$ zoom, brightness/contrast change, gamma correction ($\gamma=0.7$), desaturation, Gaussian noise, Gaussian blur, JPEG compression at quality 30, and copy-paste of rare-class objects. For copy-paste, up to three tail-class objects are cut, with their manual boxes, from validation half~A of the same dataset and pasted without overlap. Half~A is never used to train the teachers or to measure label quality; it is also the calibration set of the supervised fitness (\ref{eq:jgt}), whose labels enter only the seven rule parameters, never individual boxes. Because each patch is pasted unscaled at a sampled position, its reference box is exactly the paste rectangle; these boxes are added only to the hidden reference labels of the target image, which the labeler receives without any label. Copy-paste is therefore a controlled, annotation-assisted augmentation: constructing it uses manual boxes of half~A, whereas the other ten variants need no label at all, and the labeler never receives any of these boxes. We partition the classes into head classes $\mathcal{C}_h$ and tail classes $\mathcal{C}_t$ by their training frequency.
+
+Following the auto-labeling formulation of~\cite{griffin2025autolabel}, we seek a labeling function $F_\theta$ that assigns a label set $\hat{\mathcal{Y}}=F_\theta(x)$, in the same format as manual labels, to every $x\in\mathcal{D}_U\cup\mathcal{D}_U^{A}$. The images in $\mathcal{D}_U\cup\mathcal{D}_U^{A}$ are never used to train the teachers, and their manual labels, where they exist, are never used by $F_\theta$; for the 8,020 unlabeled xView chips no manual labels exist at all. We also seek a detector $f_\phi$ trained on $\mathcal{D}_L\cup\{(x,\hat{\mathcal{Y}})\}$. Accordingly, both $\hat{\mathcal{Y}}$ and $f_\phi$ are evaluated.
+
+\subsection{Multi-Teacher, Multi-View Candidate Generation}
+We train $K=3$ teachers $f^{(k)}$ on $\mathcal{D}_L$ with the same architecture and different imbalance treatments: plain training, copy-paste of rare-class objects~\cite{ghiasi2021copypaste}, and repeat-factor sampling (RFS)~\cite{gupta2019lvis}.
+
+Each teacher predicts on the view set $\mathcal{V}=\{(s,h)\}$ with input size $s\in\{640,960\}$ and horizontal flip $h\in\{0,1\}$, giving $K|\mathcal{V}|=12$ prediction sets per image. With $g_v$ the transform of view $v$, the candidate set is
+\begin{equation}
+\mathcal{B}(x)=\bigcup_{k,v} \big\{(g_v^{-1}(\mathbf{b}),c,p,k,v)\,\big|\,(\mathbf{b},c,p)\in f^{(k)}(g_v(x))\big\},
+\end{equation}
+where $p$ is the confidence score and $g_v^{-1}$ maps a box back to the original frame.
+
+\subsection{Consensus Pseudo-Labeling}
+The consensus rule turns the candidates into pseudo-labels; unlike online SSOD, it runs once, offline, and its output is the released label set. Each view $v$ receives the weight
+\begin{equation}
+w_v=w_{k(v)}\cdot\begin{cases}w_{960}, & s_v=960\\ 1, & s_v=640\end{cases},
+\end{equation}
+where $w_{k}$ is the weight of teacher $k$, and views with $w_v<0.05$ are dropped; $\mathcal{V}'$ denotes the retained views. The candidates of the retained views are merged with weighted boxes fusion (WBF)~\cite{solovyev2021wbf}: in order of decreasing weighted score $w_u p_u$, a candidate of class $c$ joins a cluster $G$ if its IoU with the cluster's fused box exceeds $\kappa$, and otherwise starts a new cluster. The fused box and its score are
+\begin{equation}
+\bar{\mathbf{b}}(G)=\frac{\sum_{u\in G} w_u p_u\,\mathbf{b}_u}{\sum_{u\in G} w_u p_u},\label{eq:fuse}
+\end{equation}
+\begin{equation}
+\bar s(G)=\frac{\min(|\mathcal{V}'|,|G|)}{|G|\sum_{v\in\mathcal{V}'} w_v}\sum_{u\in G} w_u p_u .\label{eq:agree}
+\end{equation}
+For $|G|\leq|\mathcal{V}'|$, (\ref{eq:agree}) equals $\sum_{u\in G}w_up_u/\sum_{v}w_v$, i.e., the confidence-weighted share of all views that support the box, so the score measures agreement and confidence at once: a box found by one view only receives a low score. A cluster becomes a label if its score passes the threshold of its class group $g(c)\in\{h,t\}$:
+\begin{equation}
+\bar{\mathbf{b}}(G)\in\hat{\mathcal{Y}}\iff \bar s(G)\geq\tau_{g(c)}.\label{eq:keep}
+\end{equation}
+The rule is parameterized by seven numbers,
+\begin{equation}
+\theta=(w_1,w_2,w_3,w_{960},\kappa,\tau_h,\tau_t)\in\Theta,
+\end{equation}
+with $\Theta=[0,1]^4\times[0.40,0.70]\times[0.05,0.50]\times[0.02,0.50]$. Equal weights with $\kappa=0.55$ and $\tau_h=\tau_t=0.20$ already form a strong default, and separate thresholds let the rule accept rare-class boxes at lower confidence.
+
+\subsection{Metaheuristic Calibration}
+We search $\theta$ with PSO~\cite{kennedy1995pso} using the inertia-weight form~\cite{shi1998modified} in the normalized space $\mathbf{z}\in[0,1]^7$, decoded linearly as $\theta=\boldsymbol{\ell}+\mathbf{z}\odot(\mathbf{h}-\boldsymbol{\ell})$ with the bounds $\boldsymbol{\ell},\mathbf{h}$ of $\Theta$. Particle $n$ at iteration $t$ has position $\mathbf{z}_n^t$, velocity $\mathbf{v}_n^t$, personal best $\mathbf{p}_n$ and swarm best $\mathbf{g}$, and is updated as follows:
+\begin{equation}
+\begin{aligned}
+\tilde{\mathbf{v}}_n&=\omega\mathbf{v}_n^{t}+c_1\mathbf{r}_1\odot(\mathbf{p}_n-\mathbf{z}_n^t)+c_2\mathbf{r}_2\odot(\mathbf{g}-\mathbf{z}_n^t),\\
+\mathbf{v}_n^{t+1}&=\operatorname{clip}_{\pm v_{\max}}(\tilde{\mathbf{v}}_n),\\
+\mathbf{z}_n^{t+1}&=\operatorname{clip}_{[0,1]}\big(\mathbf{z}_n^{t}+\mathbf{v}_n^{t+1}\big),
+\end{aligned}\label{eq:pso}
+\end{equation}
+where $\mathbf{r}_1,\mathbf{r}_2\sim\mathcal{U}(0,1)^{7}$, $\odot$ is the element-wise product, $\omega=0.7$, $c_1=c_2=1.5$ and $v_{\max}=0.2$. We use 10 particles, initialized uniformly with one particle at the default rule, and 10 update iterations, i.e., $10\times11=110$ fitness evaluations per search.
+
+\paragraph*{Operating modes}
+The framework has three operating modes: \emph{label-free consensus} (the default rule, no calibration), \emph{label-free metaheuristic calibration} (PSO with $J_{LF}$), and \emph{supervised calibration} (PSO with $J_{GT}$). Only the last uses manual labels, and only through the seven rule parameters.
+
+\paragraph*{Supervised calibration fitness}
+The supervised calibration fitness balances head and tail quality on a small calibration set $\mathcal{D}_{cal}$ with manual labels:
+\begin{equation}
+J_{GT}(\theta)=\tfrac12\big(\mathrm{F1}_h(\theta;\mathcal{D}_{cal})+\mathrm{F1}_t(\theta;\mathcal{D}_{cal})\big),\label{eq:jgt}
+\end{equation}
+where $\mathrm{F1}_g$ is the F1 score at IoU~0.5 over class group $g$ with class-aware one-to-one greedy matching. $\mathcal{D}_{cal}$ is xView validation half~A, or the 32 labeled validation images of NWPU VHR-10 in half~A. Label quality is always reported on images that the search never saw. This is the only point at which manual labels can enter the labeler, and only through the seven rule parameters.
+
+\paragraph*{Label-free calibration fitness}
+The label-free fitness needs no manual labels. The views are split into the unflipped half $\mathcal{V}_0$ and the flipped half $\mathcal{V}_1$, each half is fused separately with (\ref{eq:fuse})--(\ref{eq:keep}), giving label sets $F_\theta^{(0)}(x)$ and $F_\theta^{(1)}(x)$, and the fitness is their agreement:
+\begin{equation}
+J_{LF}(\theta)=\tfrac12\Big(\mathrm{F1}_h\big(F_\theta^{(0)},F_\theta^{(1)};\mathcal{D}_s\big)+\mathrm{F1}_t\big(F_\theta^{(0)},F_\theta^{(1)};\mathcal{D}_s\big)\Big),\label{eq:jlf}
+\end{equation}
+where $\mathcal{D}_s$ is the set of search images and $F_\theta^{(1)}$ plays the role of the reference.
+
+\subsection{Cross-View Consistency Learning}
+\paragraph*{Dense outputs}
+We use YOLO11~\cite{ultralytics2024yolo11}, an anchor-free detector with three pyramid levels $\ell$ of stride $s_\ell\in\{8,16,32\}$ and grid size $G_\ell=S/s_\ell$ for a square input of side $S$. At every cell $\mathbf{u}\in\{0,\dots,G_\ell-1\}^2$ it predicts class probabilities $p_{\mathbf{u}c}=\sigma(z_{\mathbf{u}c})$ and, for each box side $s\in\{l,t,r,b\}$, a distribution $q_{\mathbf{u}s}=\mathrm{softmax}(\mathbf{z}_{\mathbf{u}s})\in\Delta^{15}$ over 16 distance bins, trained with the distribution focal loss~\cite{li2020gfl}.
+
+\paragraph*{Exact D4 maps}
+The dihedral group $D_4$ is the set of eight signed permutation matrices $\mathbf{R}\in\{0,\pm1\}^{2\times2}$, i.e., flips, $90^\circ$ rotations and transposes. It acts on an image about its center $\mathbf{c}$ by
+\begin{equation}
+(T_{\mathbf{R}}x)(\mathbf{p})=x\big(\mathbf{R}^{-1}(\mathbf{p}-\mathbf{c})+\mathbf{c}\big).
+\end{equation}
+Because the cell centers $s_\ell(\mathbf{u}+\tfrac12\mathbf{1})$ are symmetric about $\mathbf{c}$, every cell maps exactly to a cell:
+\begin{equation}
+\pi_T(\mathbf{u})=\mathbf{R}\Big(\mathbf{u}-\tfrac{G_\ell-1}{2}\mathbf{1}\Big)+\tfrac{G_\ell-1}{2}\mathbf{1}.\label{eq:pi}
+\end{equation}
+The four sides have outward directions
+\begin{equation}
+\mathbf{d}_{l,t,r,b}=(-1,0)^\top,\,(0,-1)^\top,\,(1,0)^\top,\,(0,1)^\top.
+\end{equation}
+A rigid map of the box preserves the distance from the cell center to each side, and only permutes the sides:
+\begin{equation}
+\sigma_T(s)=s'\quad\text{such that}\quad \mathbf{d}_{s'}=\mathbf{R}\,\mathbf{d}_s.\label{eq:sigma}
+\end{equation}
+For example, a counter-clockwise rotation by $90^\circ$ maps $l\to b$, $t\to l$, $r\to t$ and $b\to r$ (Fig.~\ref{fig:d4}). An equivariant detector therefore satisfies
+\begin{equation}
+\tilde p_{\pi_T(\mathbf{u})c}=p_{\mathbf{u}c},\qquad \tilde q_{\pi_T(\mathbf{u})\sigma_T(s)}=q_{\mathbf{u}s},
+\end{equation}
+where the tilde marks predictions on $T(x)$.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[scale=0.5, font=\scriptsize]
+\foreach \i in {0,...,4} {\draw[gray!60] (\i,0)--(\i,4); \draw[gray!60] (0,\i)--(4,\i);}
+\fill[blue!25] (1,3) rectangle (2,4);
+\draw[very thick, blue!60!black] (0.6,2.5) rectangle (2.7,4.0);
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (1.5,3.5)--(0.6,3.5) node[left]{$l$};
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (1.5,3.5)--(1.5,4.0) node[above]{$t$};
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (1.5,3.5)--(2.7,3.5) node[right]{$r$};
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (1.5,3.5)--(1.5,2.5) node[below]{$b$};
+\node at (2,-0.7) {$x$, cell $\mathbf{u}=(1,0)$};
+\draw[-{Stealth[length=2mm]}, thick] (4.8,2)--node[above]{$T$: rot$90^\circ$}(7.4,2);
+\begin{scope}[xshift=8.2cm]
+\foreach \i in {0,...,4} {\draw[gray!60] (\i,0)--(\i,4); \draw[gray!60] (0,\i)--(4,\i);}
+\fill[blue!25] (0,1) rectangle (1,2);
+\draw[very thick, blue!60!black] (0.0,0.6) rectangle (1.5,2.7);
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (0.5,1.5)--(0.5,0.6) node[below]{$l\!\to\!b$};
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (0.5,1.5)--(0.0,1.5) node[left]{$t\!\to\!l$};
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (0.5,1.5)--(0.5,2.7) node[above]{$r\!\to\!t$};
+\draw[-{Stealth[length=1.2mm]}, red!70!black] (0.5,1.5)--(1.5,1.5) node[right]{$b\!\to\!r$};
+\node at (2,-0.7) {$T(x)$, cell $\pi_T(\mathbf{u})=(0,2)$};
+\end{scope}
+\end{tikzpicture}
+\caption{Exact correspondence used by CVCL for a $4\times4$ grid and a counter-clockwise $90^\circ$ rotation (rows counted from the top). The cell maps by (\ref{eq:pi}) and the box sides permute by (\ref{eq:sigma}). The distance distributions themselves are unchanged, so the class and box predictions of the two views can be compared cell by cell without matching.}
+\label{fig:d4}
+\end{figure}
+
+\paragraph*{Loss}
+For each mini-batch we draw $T$ uniformly from $D_4\setminus\{\mathrm{id}\}$. For a target view $a$ and a predicting view $b$, both mapped to the grid of $x$ by (\ref{eq:pi}) and (\ref{eq:sigma}), the directional consistency loss is
+\begin{equation}
+\begin{aligned}
+\mathcal{D}(a\!\to\! b)=\frac{1}{|M_a|}\sum_{(\ell,\mathbf{u})\in M_a}\Big[&\sum_{c}\KL_{B}\big(\sg(p^{a}_{\mathbf{u}c})\,\|\,p^{b}_{\mathbf{u}c}\big)\\
++&\sum_{s}\KL\big(\sg(q^{a}_{\mathbf{u}s})\,\|\,q^{b}_{\mathbf{u}s}\big)\Big],
+\end{aligned}\label{eq:lcv}
+\end{equation}
+where $\sg(\cdot)$ is the stop-gradient, the mask $M_a=\{(\ell,\mathbf{u})\mid \max_c p^{a}_{\mathbf{u}c}>\tau\}$ keeps the confident cells of the target, $\KL_B(\alpha\|\beta)=\alpha\log\frac{\alpha}{\beta}+(1-\alpha)\log\frac{1-\alpha}{1-\beta}$ is the Bernoulli divergence and $\KL$ is the categorical divergence over the 16 bins. Geometric views are symmetric, so both directions are used:
+\begin{equation}
+\mathcal{L}_{CV}=\tfrac12\big(\mathcal{D}(x\!\to\!T(x))+\mathcal{D}(T(x)\!\to\!x)\big).\label{eq:lcvsym}
+\end{equation}
+
+\paragraph*{Photometric views}
+For the photometric views (variant V2), $T(x)$ is followed by an operation $P\in\mathcal{A}$. Brightness/contrast, gamma and desaturation keep the symmetric form (\ref{eq:lcvsym}); for noise, blur and JPEG compression only $\mathcal{D}(x\to P(T(x)))$ is used, so the target always comes from the clean image.
+
+\paragraph*{Total objective}
+The student is trained on manual and automatic labels with
+\begin{equation}
+\mathcal{L}=\mathcal{L}_{det}\big(\mathcal{D}_L\cup\hat{\mathcal{D}}_U\big)+\lambda(e)\,\mathcal{L}_{CV},\label{eq:total}
+\end{equation}
+where $\mathcal{L}_{det}$ is the standard YOLO11 loss and $\hat{\mathcal{D}}_U$ is the automatically labeled set. The weight follows the sigmoid-shaped ramp-up of~\cite{laine2017temporal},
+\begin{equation}
+\lambda(e)=\lambda_0\exp\!\Big(-5\big(1-\min(e/E_r,1)\big)^2\Big),
+\end{equation}
+where $e$ is the epoch and $E_r$ the ramp-up length.
+
+All CVCL hyperparameters were fixed before any experiment, following CSD~\cite{jeong2019csd}: $\lambda_0=1$, $E_r=5$, $\tau=0.5$ and $w_{cls}=w_{box}=1$. CVCL is used only during training, so inference cost is unchanged. Algorithm~\ref{alg:framework} summarizes the procedure.
+
+\begin{algorithm}[!t]
+\caption{Consensus-Calibrated Labeling With CVCL}\label{alg:framework}
+\small
+\begin{algorithmic}[1]
+\Require $\mathcal{D}_L$, $\mathcal{D}_U\cup\mathcal{D}_U^{A}$, calibration set or $J_{LF}$, budget $N_{eval}$
+\State Train teachers $f^{(1)},f^{(2)},f^{(3)}$ on $\mathcal{D}_L$ (plain, copy-paste, RFS)
+\State Cache candidates $\mathcal{B}(x)$ for all calibration and unlabeled images
+\State $\theta^\star\gets$ PSO on $J_{GT}$ (\ref{eq:jgt}) or $J_{LF}$ (\ref{eq:jlf}) with $N_{eval}$ evaluations of (\ref{eq:fuse})--(\ref{eq:keep})
+\State $\hat{\mathcal{Y}}(x)\gets F_{\theta^\star}(x)$ for every unlabeled image $x$
+\For{each mini-batch $\{x\}$ of $\mathcal{D}_L\cup\hat{\mathcal{D}}_U$}
+  \State Draw $T\in D_4\setminus\{\mathrm{id}\}$; predict on $x$ and $T(x)$
+  \State Compute $\mathcal{L}_{det}$ on $x$ and $\mathcal{L}_{CV}$ by (\ref{eq:pi})--(\ref{eq:lcv})
+  \State Update $\phi$ with $\nabla_\phi\big(\mathcal{L}_{det}+\lambda(e)\mathcal{L}_{CV}\big)$
+\EndFor
+\State \Return labels $\hat{\mathcal{Y}}$ and student $f_\phi$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph*{Verification}
+Before training, we checked (\ref{eq:pi}) and (\ref{eq:sigma}) on trained detectors for all seven non-identity transforms. The correct maps give $\mathcal{L}_{CV}$ of 0.1--2.8, whereas omitting the inverse cell map gives 21--31, and omitting the side permutation lowers the IoU of decoded boxes from 0.89--0.94 to 0.30--0.58.
+
+%=====================================================================
+\section{Experimental Setup}\label{sec:setup}
+%=====================================================================
+\subsection{Datasets}
+Table~\ref{tab:datasets} summarizes both datasets.
+
+\paragraph*{xView}
+xView~\cite{lam2018xview} consists of WorldView-3 satellite images at 0.3-m ground sample distance with 60 classes. To avoid leakage, we split at the level of source images (TIFs) before chipping, so that no scene contributes to two splits: 634 TIFs for training (9,292 chips), 106 for validation (2,929 chips), 106 for testing, and 281 unlabeled TIFs (8,020 chips). Chips are $640\times640$ pixels; boxes with less than 30\% visibility or under 3 pixels are dropped. Validation is split by chip into half~A (calibration) and half~B (label quality).
+
+\paragraph*{NWPU VHR-10}
+NWPU VHR-10~\cite{cheng2014nwpu} contains 715 Google Earth images (0.5--2~m) and 85 aerial color-infrared images from Vaihingen (0.08~m), with 10 classes. For each of three data seeds, the 650 positive images are split 70/10/20 into training, validation and testing. The 150 negative images, which contain no object of the ten classes, are added to the labeled training set as background images (empty label files) for every seed and ratio; validation and test splits therefore contain positive images only. The labeled ratio is computed over the positive training images only: 10\%, 20\% or 30\% of them keep their labels, and all 150 negative images are added to every labeled set. The manual labels of the remaining training images are hidden: they are used only to measure label quality and to train an upper bound. Most NWPU VHR-10 images come from Google Earth, which itself mixes satellite and aerial sources, and 85 are aerial color-infrared images; NWPU VHR-10 therefore tests the method on very-high-resolution remote sensing images in general, whereas xView is purely satellite.
+
+\begin{table}[!t]
+\centering
+\caption{Datasets Used in This Study}\label{tab:datasets}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcc}
+\toprule
+ & xView & NWPU VHR-10\\
+\midrule
+Platform & WorldView-3 satellite & Google Earth + aerial (85)\\
+GSD (m) & 0.3 & 0.08--2\\
+Classes / tail classes & 60 / 32 & 10 / 5\\
+Labeled / unlabeled & 9,292 / 8,020 chips & 10--30\% / rest of train\\
+Validation / test & 2,929 chips / 106 TIFs & 10\% / 20\% of positives\\
+Object size (px) & 10--20 typical & tens to hundreds\\
+Split protocol & TIF-disjoint & 3 data seeds, hidden labels\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Data roles}
+Table~\ref{tab:roles} lists what each stage sees: the images whose labels are measured are never used to train the teachers, label quality is reported on images never seen by the calibration, and no stage sees the test images. We avoid the term ``unseen'', which in detection usually refers to unseen classes; all classes here are known.
+
+\begin{table}[!t]
+\centering
+\caption{Roles of the Data Splits. \checkmark: Used by the Stage; --: Never Seen by It. Manual Labels of Every Split Except $\mathcal{D}_L$ and $\mathcal{D}_{cal}$ Stay Hidden from Training and Calibration}\label{tab:roles}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{lcccc}
+\toprule
+Split & \makecell{Teacher\\training} & \makecell{PSO\\calibration} & \makecell{Student\\training} & \makecell{Ground truth\\available}\\
+\midrule
+Labeled set $\mathcal{D}_L$ & \checkmark & -- & \checkmark & yes\\
+Calibration set $\mathcal{D}_{cal}$ & -- & \checkmark & -- & yes\\
+Unlabeled pool $\mathcal{D}_U\cup\mathcal{D}_U^{A}$ & -- & -- & \checkmark$^{c}$\ (auto labels) & hidden / none$^{a}$\\
+Label-quality audit subset & -- & -- & \checkmark$^{b}$\ (xView, auto labels) & hidden\\
+Test set & -- & -- & -- & yes (final only)\\
+\bottomrule
+\end{tabular}}
+\\[2pt]\scriptsize $^{a}$Hidden for NWPU VHR-10 and xView validation half B; none for the 8,020 unlabeled xView chips. $^{b}$A held-out audit subset, validation half B on both datasets; its label F1 measures the labeler's output, not the student's generalization (Sections~\ref{sec:labelq} and~\ref{sec:augds}); on NWPU VHR-10 it is never used for training, on xView its images (not its manual labels) also enter the student pool with automatic labels, which are fixed before any student is trained; on NWPU VHR-10 the label F1 on the unlabeled training pool (hidden labels) is reported in addition and marked as such. $^{c}$Students use the unlabeled training images (NWPU VHR-10) or four variants of validation half~B (xView: original, $90^\circ$ rotation, brightness/contrast, blur; 5,860 images); all other variants, including copy-paste with half-A objects, serve only to measure label quality.
+\end{table}
+
+\subsection{Evaluation Protocol and Metrics}
+\paragraph*{Detection metrics}
+We report mAP50 (IoU 0.5, VOC protocol~\cite{everingham2010voc}) and COCO-style mAP50-95~\cite{lin2014coco}, together with mAP50 over head and over tail classes. All metrics use the Ultralytics validator (confidence 0.001, NMS IoU 0.7). Values are percentages and differences are in points.
+
+\paragraph*{Label-quality metrics}
+Labels are scored against the hidden manual labels by precision, recall and F1 at IoU~0.5, with class-aware one-to-one greedy matching in order of decreasing confidence. On xView, validation half~B has two roles: its manual labels, hidden from every stage, score the labeler, and its images with automatic labels, never with manual ones, are part of the student's training pool (Table~\ref{tab:roles}, note~c). The labels are fixed before any student is trained, so student training cannot affect the label-quality scores; students are selected on half~A and evaluated only on the TIF-disjoint test split.
+
+\paragraph*{Size-stratified AP}
+For the scale analysis (Section~\ref{sec:why}), the size of a box is $s=\sqrt{wh}$, with width $w$ and height $h$ in pixels on the $640\times640$ image the detector receives. The bins are tiny ($s<16$), small ($16\le s<32$), medium ($32\le s<96$) and large ($s\ge96$). AP50 per bin follows the COCO area-range rule~\cite{lin2014coco}: per image and class, detections are sorted by confidence and matched one-to-one and greedily to unmatched ground-truth boxes with IoU $\ge0.5$, preferring boxes inside the bin. Ground-truth boxes outside the bin are ignored and do not count as positives. A detection matched to an ignored box is ignored, as is an unmatched detection whose own size lies outside the bin; an unmatched detection inside the bin is a false positive. AP is 101-point interpolated per class and averaged over the classes with at least one ground-truth box in the bin. Predictions come from the same weights and settings as the test evaluation (confidence 0.001, NMS IoU 0.7).
+
+\paragraph*{Seeds and confidence intervals}
+On NWPU VHR-10 we report the mean and standard deviation over three seeds. Training randomness is a known source of benchmark variance~\cite{bouthillier2021variance}, so every comparison of two models $A$ and $B$ is paired on the same test images. We use the bootstrap~\cite{efron1994bootstrap}, resampling test images (NWPU, 2,000 resamples) or test TIFs (xView, cluster bootstrap):
+\begin{equation}
+\Delta^{*}_b=m\big(A;\mathcal{I}^{*}_b\big)-m\big(B;\mathcal{I}^{*}_b\big),\qquad b=1,\dots,B,
+\end{equation}
+where $m$ is a metric, $\mathcal{I}^{*}_b$ the $b$-th resample, and the 2.5th and 97.5th percentiles of $\{\Delta^*_b\}$ give the 95\% interval. On NWPU VHR-10, every resample draws the test images of each data seed independently and averages the three paired differences. The point estimates reproduce the validator to four decimals.
+
+A difference is called \emph{significant} if its interval excludes zero, and \emph{equivalent} if the interval lies within $\pm\delta$ with $\delta=2$ points.
+
+\paragraph*{Test-set discipline}
+All design choices use validation data, and each test split is evaluated once per final model.
+
+\subsection{Implementation Details}
+All detectors are YOLO11s initialized from COCO weights, trained with Ultralytics 8.4.189 and PyTorch 2.14.1 (CUDA 13.0) on one NVIDIA H200 GPU partition (MIG 3g.71gb) for at most 150 epochs (early-stopping patience 30), with input size 640, batch size 16, and the default optimizer and augmentations. Within each comparison the full training configuration is identical, which we checked from the saved arguments of every run. The copy-paste teacher raises rare classes to 500 instances using training objects only; these copy-paste images are also part of every student's training pool. The copy-paste variant built from half-A objects (Section~\ref{sec:method}) never enters teacher or student training or checkpoint selection, which uses the validation split (xView: half~A; NWPU VHR-10: the full validation split); it is used only to measure label quality. Variant V1 of CVCL uses the seven non-identity D4 views, V2 adds the photometric views, and V3 uses photometric views only. The D4 augmentation control trains on the same D4 views as labeled data, with transformed boxes and no consistency loss.
+
+\subsection{Compared Methods}
+The supervised baselines B1, B1-RFS and B1-CP use labeled data only. The pseudo-labeling baselines use single-teacher labels at confidence 0.25 (B2), add a CLIP~\cite{radford2021clip} gate (B3) or PSO box refinement (B4), or apply two rounds of self-training (M2, M3). As the external SSOD baseline we run Efficient Teacher~\cite{xu2023efficient}, the SSOD method designed for one-stage YOLO detectors and therefore the closest to our YOLO11s student, with its official code and native detector (YOLOv5s, COCO-pretrained) on exactly our NWPU splits and seeds (marked $^\dagger$): supervised training on the labeled images followed by its semi-supervised stage, each with our 150-epoch budget. Its semi-supervised loss and Pseudo Label Assigner are defined only for anchor-based heads with an objectness branch: in the official code (commit 64165e2) the only semi-supervised loss is the anchor-based student-match loss, all released semi-supervised configurations use YOLOv5, and its YOLOv8 support covers supervised training only. YOLO11 shares the anchor-free head of YOLOv8 without objectness, so Efficient Teacher cannot be applied to it without redesigning the method. To separate the semi-supervised scheme from the detector, we also report its supervised stage (ET-sup), and the self-training baseline M3 serves as an SSOD baseline with our own detector. Its teacher's pseudo-labels are also exported and scored on the same validation half~B, with the export threshold chosen on half~A by the same head/tail criterion as $J_{GT}$. All its outputs are scored with our evaluation code. Our student on consensus labels is S\_auto (= V0), trained on the labels of the supervised-calibrated rule ($J_{GT}$) unless stated otherwise; V1 and V2 add CVCL to the same labels. Students on the uncalibrated, label-free default rule are reported separately (S\_auto\_default, Section~\ref{sec:labelq}). The upper bounds S\_oracle (NWPU) and S\_manual (xView) use the same images with manual labels.
+
+%=====================================================================
+\section{Results}\label{sec:results}
+%=====================================================================
+\subsection{Results on NWPU VHR-10}
+\begin{table}[!t]
+\centering
+\caption{Test Results on NWPU VHR-10 at Three Labeled Ratios (mAP50 / mAP50-95, \%, Mean of Three Seeds). Gains Over B1-CP in Brackets. S\_auto, V1 and V2 Use $J_{GT}$-Calibrated Labels.}\label{tab:ratios}
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{lccc}
+\toprule
+Method & 10\% & 20\% & 30\%\\
+\midrule
+B1 & 67.9 / 42.9 & 83.5 / 53.3 & 87.0 / 56.1\\
+B1-RFS & 70.0 / 43.0 & 83.0 / 53.6 & 87.7 / 56.5\\
+B1-CP (teacher) & 73.8 / 46.0 & 82.4 / 52.5 & 89.1 / 58.3\\
+\midrule
+S\_auto (ours) & \makecell{81.5 / 52.7\\{\scriptsize(+7.7 / +6.7)}} & \makecell{88.6 / 58.6\\{\scriptsize(+6.2 / +6.1)}} & \makecell{91.4 / 60.5\\{\scriptsize(+2.3 / +2.2)}}\\
++ CVCL geo (ours) & \makecell{\textbf{86.0} / \textbf{56.5}\\{\scriptsize(+12.2 / +10.5)}} & \makecell{90.9 / \textbf{61.6}\\{\scriptsize(+8.5 / +9.1)}} & \makecell{\textbf{94.0} / \textbf{64.1}\\{\scriptsize(+4.9 / +5.8)}}\\
++ CVCL geo+photo (ours) & \makecell{84.8 / \textbf{56.5}\\{\scriptsize(+11.0 / +10.5)}} & \makecell{\textbf{91.6} / 61.3\\{\scriptsize(+9.2 / +8.8)}} & \makecell{93.5 / 63.7\\{\scriptsize(+4.4 / +5.4)}}\\
+\midrule
+S\_oracle (manual) & 94.3 / 63.2 & 93.7 / 61.7 & 94.0 / 62.4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!t]
+\centering
+\caption{Comparison on NWPU VHR-10, 20\% Labeled, Test (\%, Mean $\pm$ SD Over Three Seeds). $^\dagger$Official Implementation and Detector, Re-Run on Our Splits and Seeds. Best in Bold, Excluding the Upper Bound}\label{tab:sota}
+\footnotesize
+\setlength{\tabcolsep}{2.0pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{llcccc}
+\toprule
+Method & Detector & mAP50 & mAP50-95 & Tail mAP50 & Gain$^{a}$\\
+\midrule
+ET-sup$^\dagger$ (supervised) & YOLOv5s & $80.2{\pm}3.3$ & $49.8{\pm}1.3$ & $67.8{\pm}2.2$ & --\\
+Efficient Teacher$^\dagger$~\cite{xu2023efficient} & YOLOv5s & $81.4{\pm}2.8$ & $49.9{\pm}1.3$ & $69.5{\pm}3.4$ & $+1.2$\\
+\midrule
+B1 (supervised) & YOLO11s & 83.5 & 53.3 & -- & --\\
+B1-CP (supervised) & YOLO11s & $82.4{\pm}3.4$ & $52.5{\pm}2.0$ & $71.6{\pm}3.8$ & $-1.1$\\
+Self-training M3 & YOLO11s & 88.4 & 58.4 & -- & $+4.9$\\
+\midrule
+S\_auto (ours) & YOLO11s & $88.6{\pm}2.7$ & $58.6{\pm}1.5$ & $81.0{\pm}3.8$ & $+5.1$\\
++ CVCL geo (ours) & YOLO11s & $90.9{\pm}3.4$ & $\mathbf{61.6}{\pm}2.2$ & $85.0{\pm}4.9$ & $+7.4$\\
++ CVCL geo+photo (ours) & YOLO11s & $\mathbf{91.6}{\pm}2.0$ & $61.3{\pm}1.8$ & $\mathbf{86.3}{\pm}2.3$ & $\mathbf{+8.1}$\\
+\midrule
+S\_oracle (manual) & YOLO11s & $93.7{\pm}1.0$ & $61.7{\pm}0.4$ & $90.9{\pm}0.7$ & $+10.2$\\
+\bottomrule
+\end{tabular}}
+\\[2pt]\scriptsize $^{a}$mAP50 gain over the supervised model of the same detector (ET-sup for Efficient Teacher, B1 for YOLO11s).
+\end{table}
+
+\paragraph*{Consensus labels}
+The consensus labels improve the student at every labeled ratio (Table~\ref{tab:ratios}, Fig.~\ref{fig:ratios}). S\_auto beats the best labeled-only teacher by 7.7, 6.2 and 2.3 points of mAP50. It recovers 37\%, 56\% and 48\% of the gap between B1-CP and the manual-label upper bound at 10\%, 20\% and 30\% labeled.
+
+\paragraph*{CVCL}
+CVCL improves the student at every labeled ratio (Table~\ref{tab:ratios}). V1 $-$ V0 is $+4.5\ci{+3.0}{+6.0}$, $+2.3\ci{+1.3}{+3.7}$ and $+2.6\ci{+1.5}{+4.2}$ mAP50 at 10\%, 20\% and 30\%, and $+3.8\ci{+2.7}{+4.8}$, $+3.0\ci{+2.1}{+3.9}$ and $+3.6\ci{+2.7}{+5.0}$ mAP50-95. At 30\%, V1 is equivalent to the manual-label student in mAP50 ($+0.0\ci{-1.4}{+1.4}$ for S\_oracle $-$ V1) and better in mAP50-95 (64.1\% vs.\ 62.4\%; $-1.7\ci{-3.0}{-0.5}$), At 20\%, V1 is better than V0 in all three seeds, and V2 gives $+3.0\ci{+1.7}{+4.3}$ mAP50 and $+2.7\ci{+1.6}{+3.5}$ mAP50-95 (Table~\ref{tab:sota}). Tail classes gain most: $+4.1\ci{+1.8}{+6.8}$ points for V1. In mAP50-95, V1 is equivalent to the manual-label student ($-0.1\ci{-1.6}{+1.5}$). In mAP50, the manual-label student is still 2.7 points higher.
+
+\paragraph*{Comparison with Efficient Teacher}
+Efficient Teacher reaches 81.4\% mAP50, slightly below the B1-CP teacher (Table~\ref{tab:sota}). Paired on the same test images, V0, V1 and V2 exceed it by $+7.2\ci{+5.0}{+8.8}$, $+9.5\ci{+7.3}{+11.3}$ and $+10.2\ci{+7.9}{+11.9}$ mAP50, and by 11.5 to 16.9 points of tail mAP50. Its supervised stage reaches 80.2\%, against 83.5\% for our supervised YOLO11s, so the detector and its training recipe account for about 3.3 points. Over its own supervised stage, Efficient Teacher gains 1.2 mAP50 points (mean of three seeds), whereas our students gain 5.1 to 8.1 points over B1; the advantage therefore remains after the detector difference is removed. Its exported pseudo-labels reach 80.2\% F1 on half~B, against 85.4\% for the consensus labels (Section~\ref{sec:labelq}).
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{nwpu_ratios.pdf}
+\caption{Test mAP50 on NWPU VHR-10 versus the labeled share of the training images (mean of three seeds). The automatically labeled student (S\_auto) beats every labeled-only teacher, and CVCL (stars) narrows the gap to the manual-label upper bound at every ratio and closes it at 30\%.}
+\label{fig:ratios}
+\end{figure}
+
+\subsection{Results on xView}
+\begin{table}[!t]
+\centering
+\caption{Test Results on xView (TIF-Disjoint Split, \%). S\_manual and S\_auto Use the Same Images and Differ Only in Their Labels}\label{tab:xview}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{lccc}
+\toprule
+Method & mAP50 (s0 / s1 / s2) & mAP50-95 (s0 / s1 / s2) & Tail mAP50\\
+\midrule
+B1 & 24.6 & 13.2 & 22.0\\
+B1-RFS & 24.6 & 13.0 & 23.0\\
+B1-CP (teacher) & 26.2 & 14.0 & 24.4\\
+B2: single-teacher labels & 26.9 & 14.7 & 25.1\\
+B3: + CLIP gate & 26.8 & 14.7 & 25.0\\
+B4: + PSO box refinement & 26.3 & 14.4 & 24.2\\
+\midrule
+S\_auto (ours) & \textbf{27.3} / 25.0 / 26.2 & \textbf{14.8} / 13.4 / 14.2 & \textbf{26.0} / 22.9 / 24.5\\
+S\_auto\_default (label-free) & 24.5 / 26.5 / 25.1 & 13.3 / 14.4 / 13.6 & 22.6 / 25.3 / 22.9\\
++ CVCL, NWPU config & 25.8 / 26.0 & 14.1 / 14.3 & --\\
++ CVCL, box-only (val-selected) & 25.7 / 26.6 / 26.3 & 14.1 / 14.5 / 14.4 & --\\
+\midrule
+S\_manual (upper bound) & 26.9 / 27.0 / 26.5 & 14.4 / 14.6 / 14.4 & 25.3 / 26.0 / 24.6\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph*{Overall accuracy}
+xView is much harder than NWPU VHR-10, and its differences between methods are of the order of seed-to-seed variation (Table~\ref{tab:xview}). Copy-paste is the clearest improvement among the teachers.
+
+\paragraph*{Automatic vs.\ manual labels}
+The paired comparison S\_auto $-$ S\_manual depends on the seed. With seed~0 the two are equivalent ($+0.4\ci{-1.4}{+1.6}$ mAP50, $+0.4\ci{-0.6}{+1.0}$ mAP50-95); with seed~1 S\_auto is significantly worse ($-2.0\ci{-3.6}{-0.6}$ mAP50), mostly on tail classes ($-3.1\ci{-5.8}{-0.9}$). The seed-1 S\_auto run stopped early (best epoch 39 of 69). With seed~2 the two are again equivalent ($-0.25\ci{-1.67}{+0.96}$ mAP50, $-0.21\ci{-0.96}{+0.64}$ mAP50-95), so automatic labels match manual labels in two of three seeds.
+
+\paragraph*{CVCL}
+CVCL (seeds~0 and~1) with the frozen NWPU configuration changes mAP50 by $-1.5$ and $+1.0$ points; the validation-selected box-only setting (Section~\ref{sec:sens}) gives $-1.6\ci{-2.3}{-0.5}$ in seed~0, $+1.6\ci{+0.8}{+2.8}$ in seed~1 and $+0.1\ci{-0.9}{+0.9}$ in seed~2. The seed-1 gain is relative to the early-stopped baseline: against S\_manual of the same seed, the difference is $-0.4\ci{-1.6}{+1.0}$. Over three seeds, CVCL therefore gives no consistent gain on xView.
+
+\subsection{Quality of the Automatic Labels}\label{sec:labelq}
+
+\begin{table}[!t]
+\centering
+\caption{Quality of Automatic Labels on NWPU VHR-10 Validation Half B (Never Seen by Teachers or Calibration): Label F1 at Three Labeled Ratios (\%, Mean $\pm$ SD Over Three Seeds; Tail F1 in Brackets)}\label{tab:labelratio}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{lccc}
+\toprule
+Label rule & 10\% & 20\% & 30\%\\
+\midrule
+1 teacher, 1 view ($\geq$0.25) & $76.1{\pm}8.1$ (69.6) & $81.8{\pm}9.8$ (81.9) & $89.0{\pm}3.5$ (\textbf{87.3})\\
+1 teacher, 4 views & $79.7{\pm}6.4$ (70.5) & $81.5{\pm}8.0$ (82.7) & $88.5{\pm}4.3$ (86.7)\\
+3 teachers, 1 view & $\mathbf{80.2}{\pm}3.8$ (71.9) & $84.8{\pm}8.0$ (\textbf{83.8}) & $\mathbf{89.1}{\pm}3.4$ (87.0)\\
+3 teachers, 4 views (default) & $80.2{\pm}4.8$ (72.4) & $\mathbf{85.4}{\pm}7.0$ (83.6) & $89.1{\pm}4.6$ (85.0)\\
+3 teachers, 4 views + PSO $J_{GT}$ & $\mathbf{80.3}{\pm}4.7$ (\textbf{73.3}) & $85.2{\pm}7.6$ (82.8) & $88.8{\pm}4.5$ (85.8)\\
+3 teachers, 4 views + PSO $J_{LF}$ & $75.6{\pm}8.1$ (64.0) & $84.5{\pm}6.6$ (82.1) & $\mathbf{89.4}{\pm}4.0$ (85.1)\\
+\midrule
+Efficient Teacher$^\dagger$ (export) & -- & $80.2{\pm}3.6$ (75.1) & --\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph*{Consensus improves the labels}
+On xView validation half B, calibrated consensus raises label F1 from 64.5\% (single teacher, B2; precision 62.6\%, recall 66.4\%) to 68.0\% (precision 68.1\%, recall 68.0\%; an example chip is shown in Fig.~\ref{fig:qual}), and tail F1 to 35.5\%; its student reaches 27.3\% mAP50 against 26.9\% for B2. On NWPU VHR-10, all rules and the exported SSOD pseudo-labels are scored on the same half B (Table~\ref{tab:labelratio}). Multi-teacher, multi-view consensus raises label F1 over the single teacher by 4.1 and 3.6 points at 10\% and 20\% labeled and reduces the seed-to-seed SD at 10\% from 8.1 to 4.8, but adds nothing at 30\% ($+0.1$), where the single teacher is already strong. Separating the two factors shows that the teachers carry the gain: three teachers on one view reach 80.2\% and 84.8\% F1 at 10\% and 20\%, whereas four views of one teacher help only at 10\% (79.7\%) and not at 20\% (81.5\%). Combining both adds 0.6 points at 20\%. PSO with $J_{GT}$ stays within 0.3 points of the default rule. Because the default rule uses no manual label, the labeler reaches the quality of the supervised calibration without any labeled calibration image. On the whole unlabeled training pool, the calibrated labels reach 81.3\%, 88.8\% and 90.4\% F1 at 10\%, 20\% and 30\% labeled.
+
+\paragraph*{Other filters do not}
+A CLIP gate (B3) and PSO refinement of individual boxes (B4) make the labels slightly worse (63.6\% and 63.1\% F1): as box-verification scores on 10--20-pixel objects, CLIP~\cite{radford2021clip}, RemoteCLIP~\cite{liu2024remoteclip} and DINOv2~\cite{oquab2024dinov2} reach AUC 0.51--0.58, against 0.76 for the detector's confidence.
+
+\begin{table}[!t]
+\centering
+\caption{Students Trained on Label-Free (Default Rule) vs.\ Supervised-Calibrated ($J_{GT}$) Labels, NWPU VHR-10 (\%, Mean of Three Seeds; Differences Pooled With 95\% CI)}\label{tab:labelfree}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{lccc}
+\toprule
+ & 10\% & 20\% & 30\%\\
+\midrule
+Pool label F1, $J_{GT}$ / default & 81.9 / 81.9 & 88.6 / 87.7 & 90.6 / 90.1\\
+mAP50, S\_auto ($J_{GT}$) & 81.5 & 88.6 & 91.4\\
+mAP50, S\_auto\_default (label-free) & 77.0 & 87.2 & 90.9\\
+$\Delta$ mAP50 (default $-$ $J_{GT}$) & $-4.5\ci{-6.0}{-2.9}$ & $-1.5\ci{-2.7}{-0.0}$ & $-0.5\ci{-1.5}{+1.0}$\\
+$\Delta$ mAP50-95 & $-2.9\ci{-4.1}{-1.8}$ & $-1.5\ci{-2.5}{-0.5}$ & $+0.5\ci{-0.3}{+1.5}$\\
+$\Delta$ tail mAP50 & $-7.5\ci{-10.6}{-5.0}$ & $-3.0\ci{-5.5}{-0.1}$ & $-1.5\ci{-3.4}{+1.3}$\\
+S\_auto\_default $-$ B1-CP (mAP50) & $+3.2\ci{+1.1}{+5.5}$ & $+4.7\ci{+3.0}{+6.4}$ & $+1.9\ci{+0.3}{+3.4}$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph*{Label-free students}
+To test whether the student needs the 32 calibration images at all, we trained the same student, with identical settings, on the labels of the uncalibrated default rule (Table~\ref{tab:labelfree}). At 30\% labeled the label-free student is equivalent to the calibrated one ($-0.5\ci{-1.5}{+1.0}$ mAP50, $+0.5$ mAP50-95). With fewer labels the gap grows to $-1.5$ at 20\%, where the interval only just excludes zero, and to $-4.5$ at 10\%, although the label F1 on the training pool is equal at 10\% (81.9\% for both). The loss is concentrated in the tail classes: the default rule keeps fewer boxes of the weakest tail class (bridge: 5 and 12 instead of 12 and 32 boxes in two seeds at 10\%), because its fixed threshold discards low-scoring rare-class candidates that the calibrated tail threshold keeps. The label-free student still beats its supervised teacher at every ratio. On xView, the default rule gives the same overall label F1 as the calibrated rule on the student images (67.8\% vs.\ 68.0\% on the original chips, 65.3\% vs.\ 65.0\% after $90^\circ$ rotation) but a lower tail F1 (33.7\% vs.\ 36.4\%). Its students lose $-2.8\ci{-3.8}{-1.3}$ mAP50 in seed~0 and gain $+1.5\ci{+0.5}{+2.6}$ in seed~1, where the calibrated baseline stopped early (Table~\ref{tab:xview}); and lose $-1.2\ci{-2.5}{-0.1}$ in seed~2. Calibration on a few labeled images therefore matters for the detector when labels are scarce, even when it does not change the overall label F1.
+
+\paragraph*{Label F1 and detector accuracy differ}
+Self-training raised NWPU label F1 on the training pool from 88.6\% to 89.6\% without improving the student (88.4\% mAP50), and the consensus labels on xView (B5) train a slightly weaker student (25.9\%) than single-teacher labels. Label quality and detector accuracy must be reported separately.
+
+\subsection{Relation to Published Results}
+RemoteDPL~\cite{ma2025remotedpl} reports 75.74\%, 83.28\% and 87.30\% mAP50 on NWPU VHR-10 at 30\%, 40\% and 50\% labeled, with FCOS, a 3:2:5 split and a single run, which is not comparable with Table~\ref{tab:ratios}; we therefore run Efficient Teacher on our splits ($^\dagger$ in Tables~\ref{tab:sota} and~\ref{tab:labelratio}). Two-stage teacher--student methods such as Unbiased Teacher~\cite{liu2021unbiased} and Soft Teacher~\cite{xu2021softteacher} use Faster R-CNN, so their numbers would mix the effect of the SSOD scheme with that of a different detector family; we leave them to future work.
+
+%=====================================================================
+\section{Ablation Studies and Analysis}\label{sec:ablation}
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.84\textwidth]{qual_xview_labels.jpg}
+\caption{Automatic labels on one xView validation chip (half B, never seen by the teachers or the calibration; chip 2618\_01280\_00640) under eight of the eleven augmentations. Blue: automatic label matching a manual label; red: automatic label without a manual match; dashed orange: manual label that was missed. The counts below each panel give matched, extra and missed boxes and the label F1. Geometric and color changes leave the labels nearly unchanged, whereas noise, blur and JPEG compression mainly cause missed small vehicles, and the pasted object in the copy-paste panel is recovered.}
+\label{fig:qual}
+\end{figure*}
+%=====================================================================
+\subsection{Effect of Each Component}
+\begin{table}[!t]
+\centering
+\caption{Component Ablation on NWPU VHR-10, 20\% Labeled, Test (\%, Mean of Three Seeds). $\Delta$: Paired Difference to V0 in mAP50 With 95\% CI. The Two D4 Controls Are Separate Trainings (150 Epochs, Patience 30; and 300 Epochs, Patience 60)}\label{tab:ablation}
+\footnotesize
+\setlength{\tabcolsep}{1.6pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{lccccccc}
+\toprule
+Model & \makecell{Cons.\\labels} & \makecell{D4\\aug.} & \makecell{CVCL\\geo} & \makecell{CVCL\\photo} & mAP50 & \makecell{mAP\\50-95} & $\Delta$mAP50\\
+\midrule
+B1-CP & & & & & 82.4 & 52.5 & --\\
+V0 & \cmark & & & & 88.6 & 58.6 & 0\\
+D4 control & \cmark & \cmark & & & 89.3 & 59.9 & $+0.6\ci{-0.7}{+2.2}$\\
+D4 ctrl, matched & \cmark & \cmark & & & 89.6 & 59.8 & $+1.0\ci{-0.1}{+2.5}$\\
+V3 & \cmark & & & \cmark & 87.8 & 58.4 & $-0.8\ci{-2.2}{+0.6}$\\
+V1 & \cmark & & \cmark & & 90.9 & \textbf{61.6} & $+2.3\ci{+1.3}{+3.7}$\\
+V2 & \cmark & & \cmark & \cmark & \textbf{91.6} & 61.3 & $+3.0\ci{+1.7}{+4.3}$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{nwpu_forest.pdf}
+\caption{Paired differences on NWPU VHR-10 (20\% labeled, test), pooled over three seeds, with 95\% bootstrap intervals. Blue: interval above zero; gray: interval contains zero. The shaded band marks the $\pm2$-point equivalence margin.}
+\label{fig:forest}
+\end{figure}
+
+\paragraph*{The loss, not the views}
+The D4 augmentation control sees exactly the views used by V1, but as labeled data without the consistency loss (Table~\ref{tab:ablation}, Fig.~\ref{fig:forest}). V1 beats the control by $+1.7\ci{+0.6}{+2.7}$ mAP50, $+1.7\ci{+0.8}{+2.6}$ mAP50-95 and $+3.4\ci{+1.4}{+5.4}$ tail mAP50, although the control is as view-consistent as V1 (agreement F1 between predictions on D4 views of 90.2\% vs.\ 90.0\%). Invariance alone therefore does not explain the gain. Because CVCL runs two forward passes per batch, we also trained a compute-matched control with twice the epoch and early-stopping budget (300 epochs, patience 60) and the same best-on-validation checkpoint selection; early stopping ended its three runs after 131--157 epochs. Summed over the three seeds, the matched control trained for 0.97~h and 430 epochs, against 0.96~h and 356 epochs for V1, so it received the same GPU time and more optimizer steps (89.6\% mAP50, 59.8\% mAP50-95). It is not significantly better than the original control ($+0.3\ci{-0.7}{+1.6}$), and V1 still beats it by $+1.4\ci{+0.2}{+2.4}$ mAP50, $+1.9\ci{+1.0}{+2.6}$ mAP50-95 and $+2.3\ci{-0.0}{+4.1}$ tail mAP50. We hypothesize that the confidence-masked soft targets act as a regularizer against noisy hard pseudo-labels.
+
+\paragraph*{Geometric vs.\ photometric views}
+Geometric views carry the accuracy: V1 $-$ V3 is $+3.2\ci{+1.6}{+4.9}$ mAP50. Photometric views do not raise clean accuracy, but they make predictions robust to degradation: V2 raises the agreement under Gaussian noise from 25.6\% to 61.1\% and under JPEG-30 from 66.3\% to 86.8\%, while matching V1 in accuracy at 20\% ($+0.7\ci{-0.5}{+1.6}$). At 10\% and 30\%, V2 also improves on V0 ($+3.3\ci{+1.6}{+5.0}$ and $+2.1\ci{+1.1}{+3.6}$ mAP50) but not on V1 ($-1.2\ci{-2.6}{+0.2}$ and $-0.5\ci{-1.4}{+0.5}$), and at 10\% it lowers tail mAP50 by $3.1\ci{1.1}{5.3}$ points; geometric views alone are therefore the better default when labels are scarce.
+
+\subsection{Per-Class Analysis}
+\begin{table*}[!t]
+\centering
+\caption{Per-Class AP50 / AP50-95 on NWPU VHR-10, 20\% Labeled, Test (\%, Mean of Three Seeds). $^*$Tail Class. Best in Bold, Excluding the Upper Bound}\label{tab:perclass}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccccccccccc}
+\toprule
+Method & Airplane & Ship$^*$ & \makecell{Storage\\tank} & \makecell{Baseball\\diamond} & \makecell{Tennis\\court} & \makecell{Basketball\\court$^*$} & \makecell{Ground track\\field$^*$} & Harbor$^*$ & Bridge$^*$ & Vehicle & Mean\\
+\midrule
+B1-CP & 98.1/63.6 & 87.9/58.8 & 99.3/59.3 & 96.9/70.4 & 92.0/56.0 & 80.5/51.3 & 90.4/71.3 & 77.1/40.8 & 26.3/7.9 & 75.9/46.0 & 82.4/52.5\\
+V0 (S\_auto) & 99.4/68.5 & 91.9/64.2 & 99.3/56.8 & 98.5/72.9 & 93.6/59.7 & 93.8/63.3 & 95.0/79.0 & 89.7/51.9 & 37.1/14.3 & 88.0/55.6 & 88.6/58.6\\
+D4 control & 99.4/69.8 & \textbf{92.7}/63.8 & 99.3/60.5 & 98.2/74.2 & 92.0/60.0 & 93.0/\textbf{67.8} & 93.0/76.5 & 89.9/54.2 & 44.1/16.1 & \textbf{91.0}/56.6 & 89.3/59.9\\
+V1 (ours) & 99.4/\textbf{70.4} & \textbf{92.7}/\textbf{65.1} & 99.4/\textbf{61.7} & 98.7/74.4 & \textbf{95.4}/\textbf{63.4} & \textbf{94.2}/66.4 & 94.8/79.9 & \textbf{94.1}/\textbf{57.0} & 51.5/19.9 & 89.2/\textbf{57.9} & 90.9/\textbf{61.6}\\
+V2 (ours) & 99.4/68.5 & 91.7/63.4 & 99.4/61.5 & 98.6/\textbf{76.0} & 94.3/62.2 & 93.6/65.2 & \textbf{95.8}/\textbf{80.4} & 93.9/56.1 & \textbf{59.0}/\textbf{22.9} & 90.3/56.5 & \textbf{91.6}/61.3\\
+\midrule
+S\_oracle & 99.0/68.4 & 93.1/62.5 & 98.2/57.4 & 96.8/74.2 & 95.9/64.4 & 93.9/67.9 & 98.7/82.7 & 92.4/50.8 & 76.3/29.3 & 92.5/59.5 & 93.7/61.7\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+
+\paragraph*{Bridge gains from views, other classes from the loss}
+The largest AP50 gain is in the bridge class (Table~\ref{tab:perclass}): $+14.4\ci{+6.4}{+23.6}$ points with V1 and $+21.9\ci{+12.7}{+30.8}$ with V2. The original D4 control gains only $+7.0$, an interval that contains zero, but the compute-matched control gains $+14.1\ci{+6.8}{+22.3}$ (51.2\% vs.\ 51.5\% for V1). Most of the bridge gain therefore comes from seeing geometric views often enough rather than from the loss. The advantage of V1 over the matched control lies in harbor (94.1\% vs.\ 86.4\%), basketball and tennis courts, and above all in localization.
+
+\paragraph*{Localization gain is broad}
+Most classes already reach 94--99\% AP50, and without bridge the mAP50 gain of V1 over V0 is about one point. The localization gain is broad: V1 improves AP50-95 over V0 in all ten classes.
+
+At $\tau=0.5$, the mask $M$ reaches 90--93\% of objects but only 44\% of bridges, consistent with their gain coming from the views.
+
+\subsection{Number of Teachers and Views, and Choice of Optimizer}\label{sec:optim}
+\begin{table}[!t]
+\centering
+\caption{Candidate Generation and Calibration on xView (\%). Top: Teachers and Views (Validation). Bottom: Six Optimizers With 110 Evaluations, Three Seeds (Validation Half B)}\label{tab:cand}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lccc}
+\toprule
+Candidates & Views & Max tail recall & Best F1\\
+\midrule
+1 teacher (B1-CP), 640 px & 1 & 33.1 & 65.6\\
+1 teacher + flip + 960 px & 4 & 37.1 & 67.3\\
+3 teachers, 640 px & 3 & 43.7 & 66.5\\
+3 teachers $\times$ 2 scales $\times$ flip & 12 & \textbf{46.6} & \textbf{68.0}\\
+\midrule
+Optimizer & F1 & Tail F1 & Evals to 99\%\\
+\midrule
+PSO (ours) & \textbf{67.88} & \textbf{35.04} & 30\\
+DE~\cite{storn1997de} & 67.78 & 34.12 & 7\\
+CMA-ES~\cite{hansen2016cma} & 67.74 & 34.75 & 30\\
+GA~\cite{holland1975adaptation} & 67.73 & 34.78 & 37\\
+Random search~\cite{bergstra2012random} & 67.74 & 35.00 & 1\\
+AEGIS-core~\cite{madaan2026sm2lf} & 67.76 & 34.84 & 49\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph*{Teachers and views}
+More teachers raise tail recall more than more views do, and all 12 views give the best F1 (Table~\ref{tab:cand}).
+
+\paragraph*{Optimizer}
+PSO is best or tied, but all optimizers land within 0.2 points on xView and within about one point on NWPU VHR-10. AEGIS-core keeps the search mechanics of AEGIS~\cite{madaan2026sm2lf} that apply to seven continuous parameters (quantum-behaved position update and chaotic tent-map mutation; its region graph and SAM terms do not apply). It reaches the highest search fitness on half~A (44.45 vs.\ 44.34 for PSO) but not a higher half-B F1 (67.76\% vs.\ 67.88\%), and on NWPU VHR-10 (20\%, three data seeds) it differs from PSO by $-0.06$ to $+0.24$ points. AEGIS clearly outperformed PSO on per-image selection over many binary variables in SM$^2$-LF, but in this low-dimensional, continuous calibration the optimizer matters little. We therefore regard PSO as a practical calibration choice, not as a source of large gains. Most of the label gain comes from the consensus itself and from a lower tail threshold, which the search consistently finds ($\tau_t=0.136$ on xView, with the RFS teacher down-weighted to 0.33).
+
+\subsection{Sensitivity of CVCL on xView}\label{sec:sens}
+
+
+
+We varied the mask threshold $\tau\in\{0.25,0.5\}$ and the class weight $w_{cls}\in\{0,1\}$ on xView validation (seed~0). No setting beats S\_auto (27.55\% mAP50): the NWPU configuration loses 2.04 points and the selected box-only setting ($\tau=0.5$, $w_{cls}=0$) 0.68. Removing the class term helps at both thresholds. Lowering $\tau$ raises the share of objects reached by the signal from 57--66\% to 82--83\% without any gain.
+
+\subsection{Self-Supervised Teachers and Label-Free Calibration}
+\paragraph*{SSL teachers}
+We also trained the teachers with CVCL on labeled and unlabeled images. This did not give better teachers or better labels: teacher mAP50 changed by $-1.1$ to $+1.1$ points, and label F1 stayed at 88.7\% while tail F1 fell from 81.0\% to 77.4\%. A plausible reason, which we did not test, is that the consistency signal mainly sharpens localization, whereas label F1 at IoU 0.5 depends on how well the teachers rank true and false detections, which the consensus thresholds act on. A CVCL student on these labels still gains $+3.4\ci{+2.1}{+4.8}$ mAP50 over a plain student, so the CVCL gain replicates on a second, independently produced label set.
+
+\paragraph*{Label-free calibration}
+Label-free calibration with $J_{LF}$ reaches 87.4\% label F1 (original teachers) and 88.5\% (SSL teachers), against 88.6--88.7\% with $J_{GT}$. With tie-aware rank correlation over the 110 evaluations of each search (permutation test, 10,000 permutations), its fitness correlates significantly with the true label F1 in four of six searches at 20\% (Spearman 0.29--0.71, $p<0.01$), but at 10\% and 30\% the correlation is significantly positive in two, insignificant in two and significantly negative in two of six searches; the supervised fitness $J_{GT}$ correlates in all searches (0.60--0.91, $p<10^{-4}$). $J_{LF}$ favors high-precision, low-recall rules, which costs 4.7 points of F1 at 10\% (Table~\ref{tab:labelratio}). A label-free labeler is therefore close, but its fitness is not yet reliable.
+
+
+
+\subsection{Labeling the Augmented Dataset}\label{sec:augds}
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{aug_f1.pdf}
+\caption{F1 of automatic labels on augmented images against the transformed manual labels. Geometric and color changes cost little, whereas noise, blur and JPEG compression cost most on both datasets.}
+\label{fig:aug}
+\end{figure}
+
+Fig.~\ref{fig:aug} shows label quality on the augmented images, and Fig.~\ref{fig:qual} shows an example. Color changes cost at most 0.8 points of label F1 on xView and 1.3 on NWPU VHR-10, and geometric changes at most 3.1 and 2.4. Noise, blur and JPEG-30 cost 13--15 and 6--22 points, respectively, mostly through recall; the ranking is the same on both datasets. On xView, noise and blur make the labeler emit fewer boxes (recall 41.6\% and 43.3\%) while precision rises from 68.1\% to 73.5\% and 73.8\%; only JPEG-30 lowers both (57.5\% and 51.4\%). Degraded images thus mainly lose objects rather than gain false labels. On the 8,020 unlabeled xView chips the labeler produced 204,126 boxes, and it labeled all 88,220 augmented images without manual annotation of the target images (the copy-paste variant uses manually annotated donor objects from half~A, whose reference boxes are withheld from the labeler), and recalled 39.0\% of the pasted tail-class objects on the copy-paste images (class-aware, IoU~0.5; the pasted boxes are the only reference labels of these chips). On validation half~B, where all objects have reference boxes, the copy-paste variant gives the same picture: the labeler recalls 38.5\% of the pasted objects with the correct class but 74.1\% irrespective of class, against 34.2\% and 51.9\% for the real tail-class objects of the same chips without pasting, while 67.9\% of the original objects in these chips are still recalled. The labeler therefore localizes most pasted objects; the loss lies in assigning the correct fine-grained tail class.
+
+\paragraph*{Computational cost}
+Labeling needs 12 teacher passes per image, once per dataset. CVCL adds 20--30\% training time per epoch; inference cost is unchanged.
+
+
+
+%=====================================================================
+\section{Discussion}\label{sec:discussion}
+%=====================================================================
+\subsection{Why CVCL Helps on NWPU VHR-10 but Not on xView}\label{sec:why}
+Three differences between the datasets may contribute to the different outcome; only the third was measured. The first is label noise: with 68\% label F1 and a tail precision of 38.9\%, consistency with the model's own confident predictions on xView reinforces errors as easily as it corrects them, and only removing the class term helped. The second is class granularity: xView separates many similar vehicle classes whose appearance hardly changes under rotation, so equivariance adds little discriminative information, whereas harbors and bridges on NWPU VHR-10, the classes that gain most, depend strongly on orientation. The third is scale, which we measured (Table~\ref{tab:size}). Despite its finer ground sampling distance, xView presents objects at half the pixel size of NWPU VHR-10, measured as pixel footprints at the detector input (Table~\ref{tab:size}, note): at the 640-pixel input the median test object spans 19.4 pixels (2.4 cells of the finest level) and 40.3\% are smaller than 16 pixels, against 37.9 pixels and 0.1\% on NWPU VHR-10. That small objects in satellite imagery are hard to detect is well known~\cite{lam2018xview,yang2024dcff,yuan2026small}; our size-stratified comparison adds how this interacts with label quality. Every student reaches only 9--11\% AP50 on tiny objects, including the one trained on manual labels, against 27--32\% on medium and large objects. Manual labels do not significantly beat our labels in any xView size bin (tiny: $+2.1\ci{-0.8}{+4.0}$), so on these data the tiny-object ceiling is not removed by manual labels. These results suggest that the 640-pixel detection configuration imposes a substantial limitation on tiny-object detection, although a moderate contribution from annotation quality cannot be ruled out (intervals up to $+4.0$). Scale alone does not, however, explain the CVCL result: on xView, CVCL changes AP50 by at most 1.2 points in any size bin, with no interval clearly above zero (medium: $+1.0\ci{+0.0}{+2.3}$), whereas on NWPU VHR-10 its gain is significant for small, medium and large objects alike. Label noise and class granularity remain hypotheses; they were not tested in isolation. On NWPU VHR-10, the consensus labels trail manual labels on medium and large objects ($+4.1\ci{+1.6}{+7.1}$ and $+12.6\ci{+9.9}{+20.5}$ AP50 for S\_oracle) but not on small ones ($-0.2\ci{-4.5}{+4.4}$); CVCL gains most on large objects ($+6.7\ci{+4.2}{+11.6}$).
+
+\begin{table}[!t]
+\centering
+\caption{Size-Stratified Test AP50 (\%, Mean of Three Seeds). Box Size at the 640-Pixel Input; Share: Fraction of Test Boxes; $\Delta$: Difference to S\_auto (= V0)}\label{tab:size}
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{l cccc cccc}
+\toprule
+ & \multicolumn{4}{c}{xView} & \multicolumn{4}{c}{NWPU VHR-10, 20\%}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Size (px) & Share & S\_auto & $\Delta$CVCL & $\Delta$manual & Share & V0 & $\Delta$V1 & $\Delta$oracle\\
+\midrule
+tiny $s<16$ & 40.3 & 8.9 & \makecell{$+1.2$\\[-1pt]{\tiny$[-0.7,+3.0]$}} & \makecell{$+2.1$\\[-1pt]{\tiny$[-0.8,+4.0]$}} & 0.1 & -- & -- & --\\
+small $16$--$32$ & 24.6 & 20.8 & \makecell{$-0.1$\\[-1pt]{\tiny$[-1.3,+1.2]$}} & \makecell{$-0.6$\\[-1pt]{\tiny$[-1.7,+0.8]$}} & 36.4 & 89.5 & \makecell{$+4.6$\\[-1pt]{\tiny$[+0.7,+7.9]$}} & \makecell{$-0.2$\\[-1pt]{\tiny$[-4.5,+4.4]$}}\\
+medium $32$--$96$ & 30.1 & 27.0 & \makecell{$+1.0$\\[-1pt]{\tiny$[+0.0,+2.3]$}} & \makecell{$+0.9$\\[-1pt]{\tiny$[-0.2,+2.7]$}} & 56.5 & 88.5 & \makecell{$+2.4$\\[-1pt]{\tiny$[+0.7,+4.6]$}} & \makecell{$+4.1$\\[-1pt]{\tiny$[+1.6,+7.1]$}}\\
+large $s\geq96$ & 5.0 & 30.4 & \makecell{$+0.8$\\[-1pt]{\tiny$[-1.4,+3.4]$}} & \makecell{$+2.1$\\[-1pt]{\tiny$[-0.7,+4.3]$}} & 7.0 & 82.3 & \makecell{$+6.7$\\[-1pt]{\tiny$[+4.2,+11.6]$}} & \makecell{$+12.6$\\[-1pt]{\tiny$[+9.9,+20.5]$}}\\
+\midrule
+all & 100 & 24.0 & \makecell{$+0.4$\\[-1pt]{\tiny$[-0.0,+1.2]$}} & \makecell{$+0.5$\\[-1pt]{\tiny$[-0.2,+1.7]$}} & 100 & 88.1 & \makecell{$+2.8$\\[-1pt]{\tiny$[+1.7,+4.2]$}} & \makecell{$+5.2$\\[-1pt]{\tiny$[+3.5,+7.2]$}}\\
+\bottomrule
+\end{tabular}}
+\\[2pt]\scriptsize Sizes are measured from the test annotations as box width $\times$ height in pixels on the $640\times640$ images the detector receives (xView: tiles cut at native resolution with stride 640 and no resizing; NWPU VHR-10: images zero-padded to a square and resized to 640 pixels, aspect ratio kept), i.e., pixel footprints at the detector input, not ground sizes; bins and AP rule in Section~\ref{sec:setup}. Predictions with single-label NMS; absolute AP50 is 0.5 (NWPU VHR-10) to 2 (xView) points below Tables~\ref{tab:ratios} and~\ref{tab:xview}, differences are comparable. CVCL on xView: box-only setting. Brackets: 95\% paired bootstrap intervals (2,000 resamples; NWPU VHR-10: test images per seed; xView: source TIFs); the bootstrap recomputes the differences with the same matching and agrees with the point values within 0.1. NWPU VHR-10 has too few tiny objects (0.1\%) for an AP.
+\end{table}
+
+\subsection{Limitations}
+CVCL with geometric and with geometric+photometric views was run at three labeled ratios, but the D4 controls and the SSL teachers only at 20\%. On xView, the label-free seed-2 student was resumed after an interrupted run; it early-stopped with the same best epoch (39) as before the interruption. Efficient Teacher runs with YOLOv5s because its semi-supervised components require an anchor-based head; ET-sup isolates, but does not remove, the detector difference, and its gain over ET-sup is a difference of seed means without an interval. The bootstrap covers test-image sampling rather than training randomness, and per-class intervals are uncorrected for multiple testing. The uncalibrated, label-free calibration mode (default rule; the teachers are still trained on the labeled set) matches the supervised-calibrated variant only at 30\% labeled; at 10\% the 32 calibration images are worth 4.5 mAP50 points. Label-free PSO calibration with $J_{LF}$ is not yet stable, and PSO itself adds little over the default rule. NWPU VHR-10 mixes satellite and aerial images. Both datasets are RGB with horizontal boxes.
+
+%=====================================================================
+\section{Conclusion}\label{sec:conclusion}
+%=====================================================================
+This article presented a consensus labeling framework, with an optional metaheuristic calibration and a self-supervised consistency loss, that produces an explicit, reusable label set for unlabeled and augmented remote sensing images, and trains a detector on it with cross-view consistency learning. Multi-teacher, multi-view consensus gave the best labels on both datasets, with 68.0\% F1 on xView and up to 4 points of F1 over a single teacher on NWPU VHR-10 when labels are scarce, where the uncalibrated default rule was already as good as the calibrated one. The exact D4 consistency loss improved the student at 10\%, 20\% and 30\% labeled images on NWPU VHR-10 and brought its localization quality (mAP50-95) level with training on manual labels at 20\% and above it at 30\%; a compute-matched ablation attributes most of this gain to the loss rather than to the views, except for the bridge class. At 20\% labeled, the students exceeded Efficient Teacher by 7.2--10.2 mAP50 points and gained four to seven times more over their supervised detector than it did over its own. On the 60 fine-grained classes of xView, where 40\% of the objects are smaller than 16 pixels and every student, even one trained on manual labels, reaches only 9--11\% AP50 on them, the labels trained students as well as manual labels in two of three seeds, but CVCL did not transfer.
+
+Future work will extend the comparison to two-stage SSOD methods and CVCL to oriented boxes.
+
+\section*{Acknowledgment}
+\tbd{The authors would like to thank ...}
+
+\begin{thebibliography}{99}
+\bibitem{cheng2016survey} G.~Cheng and J.~Han, ``A survey on object detection in optical remote sensing images,'' \emph{ISPRS J. Photogramm. Remote Sens.}, vol.~117, pp.~11--28, Jul. 2016.
+\bibitem{li2020dior} K.~Li, G.~Wan, G.~Cheng, L.~Meng, and J.~Han, ``Object detection in optical remote sensing images: A survey and a new benchmark,'' \emph{ISPRS J. Photogramm. Remote Sens.}, vol.~159, pp.~296--307, Jan. 2020.
+\bibitem{ren2017faster} S.~Ren, K.~He, R.~Girshick, and J.~Sun, ``Faster R-CNN: Towards real-time object detection with region proposal networks,'' \emph{IEEE Trans. Pattern Anal. Mach. Intell.}, vol.~39, no.~6, pp.~1137--1149, Jun. 2017.
+\bibitem{lin2017focal} T.-Y.~Lin, P.~Goyal, R.~Girshick, K.~He, and P.~Doll\'ar, ``Focal loss for dense object detection,'' in \emph{Proc. IEEE Int. Conf. Comput. Vis. (ICCV)}, 2017, pp.~2999--3007.
+\bibitem{tian2019fcos} Z.~Tian, C.~Shen, H.~Chen, and T.~He, ``FCOS: Fully convolutional one-stage object detection,'' in \emph{Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)}, 2019, pp.~9626--9635.
+\bibitem{redmon2016yolo} J.~Redmon, S.~Divvala, R.~Girshick, and A.~Farhadi, ``You only look once: Unified, real-time object detection,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2016, pp.~779--788.
+\bibitem{lam2018xview} D.~Lam \emph{et al.}, ``xView: Objects in context in overhead imagery,'' 2018, \emph{arXiv:1802.07856}.
+\bibitem{xia2018dota} G.-S.~Xia \emph{et al.}, ``DOTA: A large-scale dataset for object detection in aerial images,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2018, pp.~3974--3983.
+\bibitem{sohn2020stac} K.~Sohn, Z.~Zhang, C.-L.~Li, H.~Zhang, C.-Y.~Lee, and T.~Pfister, ``A simple semi-supervised learning framework for object detection,'' 2020, \emph{arXiv:2005.04757}.
+\bibitem{liu2021unbiased} Y.-C.~Liu \emph{et al.}, ``Unbiased teacher for semi-supervised object detection,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2021.
+\bibitem{xu2021softteacher} M.~Xu \emph{et al.}, ``End-to-end semi-supervised object detection with soft teacher,'' in \emph{Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)}, 2021.
+\bibitem{zhou2022dense} H.~Zhou \emph{et al.}, ``Dense teacher: Dense pseudo-labels for semi-supervised object detection,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2022, pp.~35--50.
+\bibitem{wang2023consistent} X.~Wang \emph{et al.}, ``Consistent-Teacher: Towards reducing inconsistent pseudo-targets in semi-supervised object detection,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2023, pp.~3240--3249.
+\bibitem{hua2023sood} W.~Hua \emph{et al.}, ``SOOD: Towards semi-supervised oriented object detection,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2023, pp.~15558--15567.
+\bibitem{ma2025remotedpl} Y.~Ma, X.~Zhou, S.~Lan, W.~Wang, Z.~Sun, and Y.~Qiao, ``RemoteDPL: A semi-supervised object detector with dense pseudo-labels for remote sensing,'' \emph{IEEE Trans. Geosci. Remote Sens.}, vol.~63, 2025, Art. no.~4506213.
+\bibitem{zhao2025cdpl} T.~Zhao, Y.~Zeng, Q.~Fang, X.~Xu, and H.~Xie, ``Semi-supervised object detection for remote sensing images using consistent dense pseudo-labels,'' \emph{Remote Sens.}, vol.~17, no.~8, 2025, Art.~no.~1474.
+\bibitem{lu2025emt} J.~Lu, H.~Chen, P.~Gao, and Y.~Wang, ``Error mitigation teacher for semi-supervised remote sensing object detection,'' \emph{Remote Sens.}, vol.~17, no.~15, 2025, Art.~no.~2592.
+\bibitem{fang2024dual} Z.~Fang, J.~Ren, J.~Zheng, R.~Chen, and H.~Zhao, ``Dual teacher: Improving the reliability of pseudo labels for semi-supervised oriented object detection,'' \emph{IEEE Trans. Geosci. Remote Sens.}, vol.~63, 2025, Art. no.~5602515, doi: 10.1109/TGRS.2024.3519173.
+\bibitem{kennedy1995pso} J.~Kennedy and R.~Eberhart, ``Particle swarm optimization,'' in \emph{Proc. Int. Conf. Neural Netw. (ICNN)}, vol.~4, 1995, pp.~1942--1948.
+\bibitem{jeong2019csd} J.~Jeong, S.~Lee, J.~Kim, and N.~Kwak, ``Consistency-based semi-supervised learning for object detection,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2019.
+\bibitem{li2020gfl} X.~Li \emph{et al.}, ``Generalized focal loss: Learning qualified and distributed bounding boxes for dense object detection,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, vol.~33, 2020, pp.~21002--21012.
+\bibitem{madaan2026sm2lf} N.~Madaan, R.~Dhir, and N.~Sharma, ``SM$^2$-LF: Semi-supervised oriented object detection in remote sensing via adaptive pseudo-label optimization,'' \emph{Vis. Comput.}, vol.~42, no.~12, 2026, Art.~no.~539.
+\bibitem{lee2013pseudo} D.-H.~Lee, ``Pseudo-label: The simple and efficient semi-supervised learning method for deep neural networks,'' in \emph{Proc. ICML Workshop Challenges Represent. Learn.}, 2013.
+\bibitem{laine2017temporal} S.~Laine and T.~Aila, ``Temporal ensembling for semi-supervised learning,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2017.
+\bibitem{tarvainen2017mean} A.~Tarvainen and H.~Valpola, ``Mean teachers are better role models: Weight-averaged consistency targets improve semi-supervised deep learning results,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2017.
+\bibitem{berthelot2019mixmatch} D.~Berthelot, N.~Carlini, I.~Goodfellow, N.~Papernot, A.~Oliver, and C.~Raffel, ``MixMatch: A holistic approach to semi-supervised learning,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2019.
+\bibitem{sohn2020fixmatch} K.~Sohn \emph{et al.}, ``FixMatch: Simplifying semi-supervised learning with consistency and confidence,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2020.
+\bibitem{xie2020noisy} Q.~Xie, M.-T.~Luong, E.~Hovy, and Q.~V.~Le, ``Self-training with noisy student improves ImageNet classification,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2020, pp.~10684--10695.
+\bibitem{radosavovic2018data} I.~Radosavovic, P.~Doll\'ar, R.~Girshick, G.~Gkioxari, and K.~He, ``Data distillation: Towards omni-supervised learning,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2018.
+\bibitem{tang2021humble} Y.~Tang, W.~Chen, Y.~Luo, and Y.~Zhang, ``Humble teachers teach better students for semi-supervised object detection,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2021, pp.~3131--3140.
+\bibitem{chen2022label} B.~Chen \emph{et al.}, ``Label matching semi-supervised object detection,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2022.
+\bibitem{li2022pseco} G.~Li, X.~Li, Y.~Wang, Y.~Wu, D.~Liang, and S.~Zhang, ``PseCo: Pseudo labeling and consistency training for semi-supervised object detection,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2022.
+\bibitem{liu2022unbiasedv2} Y.-C.~Liu, C.-Y.~Ma, and Z.~Kira, ``Unbiased teacher v2: Semi-supervised object detection for anchor-free and anchor-based detectors,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2022.
+\bibitem{zhang2023semidetr} J.~Zhang \emph{et al.}, ``Semi-DETR: Semi-supervised object detection with detection transformers,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2023.
+\bibitem{carion2020detr} N.~Carion, F.~Massa, G.~Synnaeve, N.~Usunier, A.~Kirillov, and S.~Zagoruyko, ``End-to-end object detection with transformers,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2020, pp.~213--229.
+\bibitem{xu2023efficient} B.~Xu, M.~Chen, W.~Guan, and L.~Hu, ``Efficient teacher: Semi-supervised object detection for YOLOv5,'' 2023, \emph{arXiv:2302.07577}.
+\bibitem{lin2014coco} T.-Y.~Lin \emph{et al.}, ``Microsoft COCO: Common objects in context,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2014, pp.~740--755.
+\bibitem{everingham2010voc} M.~Everingham, L.~Van~Gool, C.~K.~I.~Williams, J.~Winn, and A.~Zisserman, ``The PASCAL visual object classes (VOC) challenge,'' \emph{Int. J. Comput. Vis.}, vol.~88, no.~2, pp.~303--338, 2010.
+\bibitem{ding2022dota} J.~Ding \emph{et al.}, ``Object detection in aerial images: A large-scale benchmark and challenges,'' \emph{IEEE Trans. Pattern Anal. Mach. Intell.}, vol.~44, no.~11, pp.~7778--7796, Nov. 2022.
+\bibitem{zhang2024mtdsefn} X.~Zhang, J.~Li, C.~Li, and G.~Liu, ``Multi-teacher D-S fusion for semi-supervised SAR ship detection,'' \emph{Remote Sens.}, vol.~16, no.~15, 2024, Art.~no.~2759, doi: 10.3390/rs16152759.
+\bibitem{xiong2026dtab} X.~Xiong, T.~Leng, S.~Guo, S.~Chen, and J.~Zhou, ``Dual-teacher fusion with augmented branch for semi-supervised object detection,'' \emph{Pattern Recognit.}, vol.~176, art.~no.~113176, 2026.
+\bibitem{zhang2024ssodat} B.~Zhang, Z.~Wang, and B.~Du, ``Boosting semi-supervised object detection in remote sensing images with active teaching,'' \emph{IEEE Geosci. Remote Sens. Lett.}, vol.~21, pp.~1--5, 2024.
+\bibitem{ma2024qctr} X.~Ma, P.~Lv, and X.~Gong, ``SSOD-QCTR: Semi-supervised query consistent transformer for optical remote sensing image object detection,'' \emph{Remote Sens.}, vol.~16, no.~23, 2024, Art.~no.~4556.
+\bibitem{griffin2025autolabel} B.~A.~Griffin, M.~Gangwar, J.~Sela, and J.~J.~Corso, ``Auto-labeling data for object detection,'' 2025, \emph{arXiv:2506.02359}.
+\bibitem{simon2019autoannot} D.~Simon, M.~Farber, and R.~Goldenberg, ``Auto-annotation quality prediction for semi-supervised learning with ensembles,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. Workshops (CVPRW)}, 2020.
+\bibitem{zhang2024alps} S.~Zhang, Q.~Wang, J.~Liu, and H.~Xiong, ``ALPS: An auto-labeling and pre-training scheme for remote sensing segmentation with segment anything model,'' 2024, \emph{arXiv:2406.10855}.
+\bibitem{lakshminarayanan2017ensembles} B.~Lakshminarayanan, A.~Pritzel, and C.~Blundell, ``Simple and scalable predictive uncertainty estimation using deep ensembles,'' in \emph{Proc. Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2017.
+\bibitem{solovyev2021wbf} R.~Solovyev, W.~Wang, and T.~Gabruseva, ``Weighted boxes fusion: Ensembling boxes from different object detection models,'' \emph{Image Vis. Comput.}, vol.~107, 2021, Art.~no.~104117.
+\bibitem{shi1998modified} Y.~Shi and R.~Eberhart, ``A modified particle swarm optimizer,'' in \emph{Proc. IEEE Int. Conf. Evol. Comput.}, 1998, pp.~69--73.
+\bibitem{holland1975adaptation} J.~H.~Holland, \emph{Adaptation in Natural and Artificial Systems}. Ann Arbor, MI, USA: Univ. Michigan Press, 1975.
+\bibitem{storn1997de} R.~Storn and K.~Price, ``Differential evolution---A simple and efficient heuristic for global optimization over continuous spaces,'' \emph{J. Global Optim.}, vol.~11, no.~4, pp.~341--359, 1997.
+\bibitem{hansen2016cma} N.~Hansen, ``The CMA evolution strategy: A tutorial,'' 2016, \emph{arXiv:1604.00772}.
+\bibitem{bergstra2012random} J.~Bergstra and Y.~Bengio, ``Random search for hyper-parameter optimization,'' \emph{J. Mach. Learn. Res.}, vol.~13, pp.~281--305, 2012.
+\bibitem{cohen2016group} T.~Cohen and M.~Welling, ``Group equivariant convolutional networks,'' in \emph{Proc. Int. Conf. Mach. Learn. (ICML)}, 2016.
+\bibitem{cheng2016rotation} G.~Cheng, P.~Zhou, and J.~Han, ``Learning rotation-invariant convolutional neural networks for object detection in VHR optical remote sensing images,'' \emph{IEEE Trans. Geosci. Remote Sens.}, vol.~54, no.~12, pp.~7405--7415, Dec. 2016. 2016.
+\bibitem{dwibedi2017cut} D.~Dwibedi, I.~Misra, and M.~Hebert, ``Cut, paste and learn: Surprisingly easy synthesis for instance detection,'' in \emph{Proc. IEEE Int. Conf. Comput. Vis. (ICCV)}, 2017, pp.~1310--1319.
+\bibitem{ghiasi2021copypaste} G.~Ghiasi \emph{et al.}, ``Simple copy-paste is a strong data augmentation method for instance segmentation,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2021.
+\bibitem{shorten2019survey} C.~Shorten and T.~M. Khoshgoftaar, ``A survey on image data augmentation for deep learning,'' \emph{J. Big Data}, vol.~6, art.~no.~60, 2019.
+\bibitem{gupta2019lvis} A.~Gupta, P.~Doll\'ar, and R.~Girshick, ``LVIS: A dataset for large vocabulary instance segmentation,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2019.
+\bibitem{ultralytics2024yolo11} G.~Jocher and J.~Qiu, ``Ultralytics YOLO11,'' 2024. [Online]. Available: https://github.com/ultralytics/ultralytics
+\bibitem{cheng2014nwpu} G.~Cheng, J.~Han, P.~Zhou, and L.~Guo, ``Multi-class geospatial object detection and geographic image classification based on collection of part detectors,'' \emph{ISPRS J. Photogramm. Remote Sens.}, vol.~98, pp.~119--132, Dec. 2014.
+\bibitem{bouthillier2021variance} X.~Bouthillier \emph{et al.}, ``Accounting for variance in machine learning benchmarks,'' in \emph{Proc. Mach. Learn. Syst. (MLSys)}, 2021.
+\bibitem{efron1994bootstrap} B.~Efron and R.~J.~Tibshirani, \emph{An Introduction to the Bootstrap}. New York, NY, USA: Chapman \& Hall, 1994.
+\bibitem{radford2021clip} A.~Radford \emph{et al.}, ``Learning transferable visual models from natural language supervision,'' in \emph{Proc. Int. Conf. Mach. Learn. (ICML)}, 2021.
+\bibitem{liu2024remoteclip} F.~Liu \emph{et al.}, ``RemoteCLIP: A vision language foundation model for remote sensing,'' \emph{IEEE Trans. Geosci. Remote Sens.}, vol.~62, 2024.
+\bibitem{oquab2024dinov2} M.~Oquab \emph{et al.}, ``DINOv2: Learning robust visual features without supervision,'' \emph{Trans. Mach. Learn. Res.}, 2024.
+\bibitem{yang2024dcff} H.~Yang and S.~Qiu, ``A novel dynamic contextual feature fusion model for small object detection in satellite remote-sensing images,'' \emph{Information}, vol.~15, no.~4, art.~no.~230, 2024.
+\bibitem{yuan2026small} X.~Yuan, A.~Chakravarty, E.~M. Lichtenberg, L.~Gu, Z.~Wei, and T.~Chen, ``An empirical analysis of deep learning methods for small object detection from satellite imagery,'' \emph{Expert Syst. Appl.}, vol.~307, art.~no.~131061, 2026.
+\end{thebibliography}
+
+\begin{IEEEbiographynophoto}{Nishi Madaan}
+\tbd{Biography text (education, research interests).}
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Renu Dhir}
+\tbd{Biography text.}
+\end{IEEEbiographynophoto}
+
+\begin{IEEEbiographynophoto}{Nonita Sharma}
+\tbd{Biography text.}
+\end{IEEEbiographynophoto}
+
+\end{document}

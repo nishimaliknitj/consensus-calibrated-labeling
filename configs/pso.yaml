@@ -1,0 +1,12 @@
+# Metaheuristic calibration (paper, Sec. III-D)
+particles: 10
+iterations: 10            # 10 + 10 x 10 = 110 fitness evaluations
+omega: 0.7
+c1: 1.5
+c2: 1.5
+v_max: 0.2
+init: one particle at theta_default, others uniform in [0,1]^7
+fitness:
+  J_GT: mean of head and tail label F1 on 32 calibration images (validation half A, NWPU VHR-10)
+  J_LF: mean of head and tail F1 between labels from unflipped and flipped views (no labels)
+compared_optimizers: [PSO, differential evolution, CMA-ES, genetic algorithm, random search, AEGIS-core]

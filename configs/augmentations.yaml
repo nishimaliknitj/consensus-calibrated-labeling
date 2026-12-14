@@ -1,0 +1,14 @@
+# Augmentation set A (11 variants of every unlabeled image), paper Sec. III-B
+variants:
+  - original
+  - vflip
+  - rot90
+  - zoom: 1.25
+  - bright_contrast
+  - gamma: 0.7
+  - desaturate
+  - gauss_noise
+  - blur
+  - jpeg: 30
+  - copy_paste: up to 3 tail-class objects from validation half A, unscaled, no overlap
+# exact noise/blur/brightness parameters: scripts/experiments/augment_label_study_v3.py

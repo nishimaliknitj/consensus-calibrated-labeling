@@ -1,0 +1,5 @@
+label_quality: {iou: 0.5, matching: class-aware one-to-one greedy, split: validation half B}
+detection: {metrics: [mAP50, mAP50-95, tail mAP50], split: test, used_once: true}
+bootstrap: {resamples: 2000, nwpu: test images per seed, xview: source TIFs (cluster)}
+equivalence_margin: 2.0
+size_bins: {definition: "s = sqrt(w h) at 640 x 640 input", tiny: [0, 16], small: [16, 32], medium: [32, 96], large: [96, inf]}

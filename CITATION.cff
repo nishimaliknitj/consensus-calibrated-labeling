@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the article below."
+title: "Consensus-Calibrated Automatic Object Labeling (code)"
+version: 1.0.0
+date-released: 2026-12-14
+license: MIT
+authors:
+  - family-names: Madaan
+    given-names: Nishi
+    affiliation: "Dr. B. R. Ambedkar National Institute of Technology Jalandhar"
+  - family-names: Dhir
+    given-names: Renu
+    affiliation: "Dr. B. R. Ambedkar National Institute of Technology Jalandhar"
+  - family-names: Sharma
+    given-names: Nonita
+    affiliation: "Indira Gandhi Delhi Technical University for Women"
+preferred-citation:
+  type: article
+  title: "Consensus-Calibrated Automatic Object Labeling for Unlabeled Augmented Remote Sensing Imagery"
+  journal: "IEEE Transactions on Geoscience and Remote Sensing"
+  year: 2026
+  status: submitted
+  authors:
+    - family-names: Madaan
+      given-names: Nishi
+    - family-names: Dhir
+      given-names: Renu
+    - family-names: Sharma
+      given-names: Nonita

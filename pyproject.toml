@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cclabel"
+version = "1.0.0"
+description = "Consensus-calibrated automatic object labeling for unlabeled augmented remote sensing imagery"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+authors = [{name = "Nishi Madaan"}, {name = "Renu Dhir"}, {name = "Nonita Sharma"}]
+dependencies = ["numpy", "ensemble-boxes"]
+
+[project.optional-dependencies]
+full = ["ultralytics==8.4.189", "torch", "opencv-python", "pyyaml", "pandas", "scipy", "matplotlib"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

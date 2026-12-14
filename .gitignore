@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.idea/
+.vscode/
+.env
+# large or licensed artefacts: published via releases / Zenodo, not git
+data/*
+!data/README.md
+weights/*
+!weights/README.md
+*.pt
+*.pth
+*.onnx
+runs/
+runs_*/
+logs/
+outputs/
+*.npz
+*.tar.gz
+*.zip
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz

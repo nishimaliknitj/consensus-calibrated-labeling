@@ -1,0 +1,13 @@
+ultralytics==8.4.189
+torch==2.14.1
+torchvision
+numpy
+opencv-python
+ensemble-boxes
+pyyaml
+pandas
+scipy
+matplotlib
+pillow
+tqdm
+pytest
